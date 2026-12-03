@@ -23,6 +23,24 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
   bool _enabled = true, _alwaysOn = true, _shizuku = false;
   bool _busy = true, _reading = false, _active = true, _readError = false;
   int _generation = 0;
+  String get rearStatus => switch (_data['rearDisplayStatus']) {
+    'visible' => tr('背屏充电页已显示', 'Charging page is visible'),
+    'requesting' => tr('正在确认背屏显示…', 'Confirming rear display…'),
+    'waiting_system' => tr(
+      '等待解锁主屏后恢复',
+      'Waiting for the main screen to unlock',
+    ),
+    'waiting_shizuku' => tr('等待 Shizuku 连接', 'Waiting for Shizuku'),
+    'other_app' => tr('背屏正被其他应用使用', 'Another app is using the rear display'),
+    'service_stopped' => tr(
+      '充电服务未启动，请重试',
+      'Charging service is stopped; retry',
+    ),
+    _ =>
+      _data['rearTaskPrepared'] == true
+          ? tr('背屏已准备，等待充电', 'Rear display prepared; waiting for charging')
+          : tr('请解锁主屏并打开一次应用', 'Unlock the main screen and open the app once'),
+  };
   String tr(String zh, String en) {
     final locale = AppLocalizations.of(context);
     if (locale.languageCode != 'zh') return en;
@@ -333,7 +351,7 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
                       onPressed: () => showAboutDialog(
                         context: context,
                         applicationName: tr('背屏充电', 'Rear Charge'),
-                        applicationVersion: '1.3.5',
+                        applicationVersion: '1.3.6',
                         applicationIcon: Image.asset(
                           'assets/rear_charge_icon.png',
                           width: 64,
@@ -660,6 +678,42 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
                             child: Text(tr('授权 / 重新检查', 'Authorize / retry')),
                           ),
                         ),
+                      if (_shizuku) ...[
+                        const SizedBox(height: 10),
+                        Text(rearStatus, style: const TextStyle(color: _cyan)),
+                        const SizedBox(height: 8),
+                        Text(
+                          tr(
+                            'HyperOS 设置：允许锁屏显示、后台弹出界面和自启动，电量策略设为无限制。重启或清理后台后，请解锁并打开一次应用。',
+                            'HyperOS: allow lock-screen display, background pop-ups and autostart; set battery use to unrestricted. After a restart or task removal, unlock and open the app once.',
+                          ),
+                          style: const TextStyle(color: _muted, height: 1.5),
+                        ),
+                        Wrap(
+                          spacing: 12,
+                          children: [
+                            TextButton(
+                              onPressed: () async {
+                                await _channel.invokeMethod<void>(
+                                  'openAppSettings',
+                                );
+                              },
+                              child: Text(
+                                tr('应用权限与后台设置', 'App permissions & background'),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                await _channel.invokeMethod<void>(
+                                  'retryRearDisplay',
+                                );
+                                await _refresh();
+                              },
+                              child: Text(tr('重新检查背屏', 'Retry rear display')),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),

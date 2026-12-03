@@ -29,7 +29,7 @@ final class RearChargeLaunchWindow {
     synchronized boolean claim(long token, long now, boolean plugged, boolean enabled,
             boolean keepOn, boolean locked, boolean visible) {
         if (!active(token, now) || inFlight || attempts >= 4 || now < nextAttempt || !plugged || !enabled
-                || visible || (recovery && (!keepOn || !locked))) return false;
+                || visible || (recovery && !keepOn)) return false;
         attempts++;
         inFlight = true;
         queueDeadline = now + 45000;

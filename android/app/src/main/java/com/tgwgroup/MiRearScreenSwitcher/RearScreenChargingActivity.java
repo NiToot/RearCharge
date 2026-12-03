@@ -16,383 +16,151 @@
 package com.tgwgroup.MiRearScreenSwitcher;
 
 import android.app.Activity;
-import android.content.Intent;
-import android.content.IntentFilter;
-import android.content.SharedPreferences;
+import android.content.*;
 import android.graphics.Color;
-
-import android.os.Bundle;
+import android.os.*;
 import android.util.Log;
-import android.view.Display;
-import android.view.GestureDetector;
-import android.view.MotionEvent;
-import android.view.View;
+import android.view.*;
 import android.widget.FrameLayout;
-
-
 import java.util.Map;
 
-/**
- * Shows live battery readings on MRSS's existing rear charging session.
- */
+/** Reusable rear task. Parking hides the page without discarding its task identity. */
 public class RearScreenChargingActivity extends Activity {
-    private long animationSession;
-    private boolean contentInitialized;
-    private boolean finishReceiverRegistered;
+    private static final String TAG = "RearScreenChargingActivity";
+    private static RearScreenChargingActivity currentInstance;
+    private long animationSession = -1;
+    private boolean contentInitialized, chargingPageStarted, receiverRegistered, activityStarted;
     private SharedPreferences panelPreferences;
     private RearChargePanelView panelView;
-    private final SharedPreferences.OnSharedPreferenceChangeListener panelSettingsListener =
-            (preferences, key) -> applyPanelSettings();
-    private GestureDetector doubleTapDetector;
-    private final android.os.Handler recoveryHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final java.util.concurrent.atomic.AtomicLong recoveryGeneration = new java.util.concurrent.atomic.AtomicLong();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable activate = this::activateOrPark;
+    private final SharedPreferences.OnSharedPreferenceChangeListener panelSettingsListener = (p,k) -> applyPanelSettings();
     private final Runnable sampleBattery = new Runnable() {
         @Override public void run() {
-            if (!chargingPageStarted || isFinishing() || !ensureRearDisplay()) return;
+            if (!chargingPageStarted || !ensureRearDisplay()) return;
+            ChargingService.refreshPowerConnection();
+            if (!ChargingService.shouldDisplayCharging()) { park(); return; }
             refreshBatteryReadings();
-            recoveryHandler.postDelayed(this, 1000);
+            handler.postDelayed(this, 1000);
         }
     };
-    private Runnable pendingRecovery;
-    private long pendingRecoveryDeadline;
-    private volatile boolean chargingPageStarted;
-
-    @Override protected void onNewIntent(android.content.Intent intent) {
-        super.onNewIntent(intent);
-        if (!RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, intent.getLongExtra("animationSession", -1))) return;
-        if (intent.getLongExtra("animationSession", -1) != animationSession) {
-            setIntent(intent);
-            recreate();
+    private final BroadcastReceiver finishReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!ChargingService.shouldDisplayCharging()) park();
         }
-    }
-
-    private static final String TAG = "RearScreenChargingActivity";
-    private int rearTaskId = -1;  // 背屏投送的app的taskId，-1表示没有投送app
-    
-    // 静态实例追踪，防止旧实例干扰新实例
-    private static volatile RearScreenChargingActivity currentInstance = null;
-    
+    };
     static boolean isSessionVisible(long session) {
-        RearScreenChargingActivity activity = currentInstance;
-        if (activity == null || activity.animationSession != session || !activity.contentInitialized
-                || !activity.chargingPageStarted || activity.isFinishing() || activity.isDestroyed()) return false;
-        Display rear = activity.getWindowManager().getDefaultDisplay();
-        View content = activity.findViewById(R.id.charging_container);
-        return rear != null && rear.getDisplayId() == 1 && rear.getState() == Display.STATE_ON
-                && content != null && content.isShown();
+        RearScreenChargingActivity a = currentInstance;
+        return a != null && a.animationSession == session && a.chargingPageStarted
+                && !a.isFinishing() && !a.isDestroyed() && a.rearDisplay() != null
+                && a.rearDisplay().getDisplayId() == 1 && a.rearDisplay().getState() == Display.STATE_ON
+                && a.panelView != null && a.panelView.isShown();
     }
-
-    // 广播接收器：接收立即结束的命令和电量更新
-    private android.content.BroadcastReceiver finishReceiver = new android.content.BroadcastReceiver() {
-        @Override
-        public void onReceive(android.content.Context context, android.content.Intent intent) {
-            String action = intent.getAction();
-            if ("com.tgwgroup.MiRearScreenSwitcher.FINISH_CHARGING_ANIMATION".equals(action)) {
-                if (intent.getLongExtra("animationSession", -1) != animationSession) return;
-                Log.d(TAG, "🔌 收到拔电广播，立即销毁");
-                finish();
-            } else if ("com.tgwgroup.MiRearScreenSwitcher.INTERRUPT_CHARGING_ANIMATION".equals(action)) {
-                if (RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, animationSession)) return;
-                Log.d(TAG, "🔄 收到打断广播（新动画来了），立即销毁但不恢复Launcher");
-                // 标记为被打断，onDestroy不恢复Launcher
-                finish();
-            }
-        }
-    };
-    
-    public RearScreenChargingActivity() {
-        super();
-        long time = System.currentTimeMillis();
-        Log.d(TAG, String.format("[%tT.%tL] 🟢 构造函数被调用", time, time));
+    static boolean isPrepared() {
+        RearScreenChargingActivity a = currentInstance;
+        return a != null && a.contentInitialized && !a.isFinishing() && !a.isDestroyed();
     }
-    
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        long onCreateStartTime = System.currentTimeMillis();
-        Log.d(TAG, String.format("[%tT.%tL] 🟡 onCreate开始", onCreateStartTime, onCreateStartTime));
-        
-        super.onCreate(savedInstanceState);
-        animationSession = getIntent().getLongExtra("animationSession", -1);
-        if (!RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, animationSession)) { finish(); return; }
-        // 判断当前所在的屏幕
-        int displayId = getWindowManager().getDefaultDisplay().getDisplayId();
-        Log.d(TAG, String.format("[%tT.%tL] 📍 当前displayId=%d", onCreateStartTime, onCreateStartTime, displayId));
-        
-        rearTaskId = getIntent().getIntExtra("rearTaskId", -1);
-        
-        // Never render or remain as a show-when-locked window outside the rear display.
-        if (displayId != 1) {
-            Log.w(TAG, "Charging activity launched outside the rear display; closing");
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) setShowWhenLocked(false);
-            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                    | android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            finish();
-            return;
+    static void parkCurrent() {
+        RearScreenChargingActivity a = currentInstance;
+        if (a != null) a.handler.post(() -> { if (!ChargingService.shouldDisplayCharging()) a.park(); });
+    }
+    static void refreshCurrentSession() {
+        RearScreenChargingActivity a = currentInstance;
+        if (a != null && a.activityStarted) {
+            a.handler.removeCallbacks(a.activate);
+            a.handler.post(a.activate);
         }
+    }
+    private Display rearDisplay() { return getWindowManager().getDefaultDisplay(); }
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (rearDisplay() == null || rearDisplay().getDisplayId() != 1) { finish(); return; }
         currentInstance = this;
-        // --- 以下代码只在背屏(displayId == 1)执行 ---
-        Log.d(TAG, String.format("[%tT.%tL] 🎯 在背屏执行，开始设置内容", onCreateStartTime, onCreateStartTime));
-        
-        // V3.3: 保持常亮 + 锁屏显示
-        getWindow().addFlags(
-            android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON |
-            android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-        );
-        
-        // 适配新API：锁屏时显示
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true);
+        // A restored task may be the first component after process recreation.
+        if (getSharedPreferences("mrss_settings", MODE_PRIVATE).getBoolean("charging_animation_enabled", true)) {
+            try { androidx.core.content.ContextCompat.startForegroundService(this, new Intent(this, ChargingService.class)); }
+            catch (RuntimeException error) { Log.w(TAG, "Charge monitoring could not restart", error); }
         }
-        
-        // V3.5: 优化渲染性能（解决DequeueBuffer超时）
-        getWindow().setFlags(
-            android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        );
-        
-        // V3.16: 移除120Hz重新设置，系统自动管理刷新率
-        
-        // ⚠️ 关键：在 setContentView 之前强制使用背屏DPI！
         forceRearScreenDensityBeforeInflate();
-        
         setContentView(R.layout.activity_rear_screen_charging);
-        View chargingContainer = findViewById(R.id.charging_container);
-        View panel = findViewById(R.id.charging_panel);
-        chargingContainer.addOnLayoutChangeListener((view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) ->
-                applySafeArea(panel, right - left, bottom - top));
-        panelView = findViewById(R.id.charging_panel);
-        panelPreferences = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE);
-        applyPanelSettings();
-
-
-        // Keep this screen's touch stream together so the second tap can be associated with
-        // this charging session even when the vendor's global gesture monitor also sees it.
-        doubleTapDetector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            @Override public boolean onDown(MotionEvent event) { return true; }
-            @Override public boolean onDoubleTap(MotionEvent event) {
-                scheduleDoubleTapRecovery();
-                return true;
-            }
-        });
-        
-        if (!getSharedPreferences("mrss_settings", MODE_PRIVATE)
-                .getBoolean("charging_always_on_enabled", true)) {
-            recoveryHandler.postDelayed(finishBriefDisplay, 8000);
-        }
-
-        IntentFilter finishFilter = new IntentFilter();
-        finishFilter.addAction("com.tgwgroup.MiRearScreenSwitcher.FINISH_CHARGING_ANIMATION");
-        finishFilter.addAction("com.tgwgroup.MiRearScreenSwitcher.INTERRUPT_CHARGING_ANIMATION");
-        androidx.core.content.ContextCompat.registerReceiver(this, finishReceiver, finishFilter,
-                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
-        finishReceiverRegistered = true;
-        contentInitialized = true;
-    }
-
-    private final Runnable finishBriefDisplay = () -> {
-        if (!getSharedPreferences("mrss_settings", MODE_PRIVATE)
-                .getBoolean("charging_always_on_enabled", true)) finish();
-    };
-
-    @Override
-    protected void onStart() {
-        super.onStart();
-        if (!contentInitialized || !ensureRearDisplay()) return;
-        chargingPageStarted = true;
         View container = findViewById(R.id.charging_container);
-        if (container != null) container.setVisibility(View.VISIBLE);
+        container.setVisibility(View.INVISIBLE);
+        panelView = findViewById(R.id.charging_panel);
+        container.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> applySafeArea(panelView,r-l,b-t));
+        panelPreferences = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE);
         panelPreferences.registerOnSharedPreferenceChangeListener(panelSettingsListener);
         applyPanelSettings();
+        IntentFilter filter = new IntentFilter("com.tgwgroup.MiRearScreenSwitcher.FINISH_CHARGING_ANIMATION");
+        filter.addAction("com.tgwgroup.MiRearScreenSwitcher.INTERRUPT_CHARGING_ANIMATION");
+        androidx.core.content.ContextCompat.registerReceiver(this, finishReceiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
+        receiverRegistered = contentInitialized = true;
+    }
+    @Override protected void onStart() {
+        super.onStart();
+        activityStarted = true;
+        refreshCurrentSession();
+    }
+    @Override protected void onResume() { super.onResume(); refreshCurrentSession(); }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        refreshCurrentSession();
+    }
+    private void activateOrPark() {
+        if (!activityStarted || !contentInitialized || isFinishing() || isDestroyed() || !ensureRearDisplay()) return;
+        ChargingService.refreshPowerConnection();
+        if (!ChargingService.shouldDisplayCharging()) { park(); return; }
+        animationSession = RearAnimationManager.getGeneration();
+        chargingPageStarted = true;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(true);
+        findViewById(R.id.charging_container).setVisibility(View.VISIBLE);
+        handler.removeCallbacks(sampleBattery);
         sampleBattery.run();
+        ChargingService.chargingPageActivated(animationSession);
+        Log.i(TAG, "Rear task visible session=" + animationSession + " task=" + getTaskId());
     }
-
     private boolean ensureRearDisplay() {
-        android.view.Display display = getWindowManager().getDefaultDisplay();
-        if (display != null && display.getDisplayId() == 1) return true;
-        View container = findViewById(R.id.charging_container);
-        if (container != null) container.setVisibility(View.INVISIBLE);
-        getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                | android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) setShowWhenLocked(false);
-        Log.w(TAG, "Charging activity left the rear display; hiding and closing");
-        if (!isFinishing()) finish();
-        return false;
+        if (rearDisplay() != null && rearDisplay().getDisplayId() == 1) return true;
+        if (contentInitialized) findViewById(R.id.charging_container).setVisibility(View.INVISIBLE);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(false);
+        finish(); return false;
     }
-
-    @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (doubleTapDetector != null && contentInitialized) {
-            doubleTapDetector.onTouchEvent(event);
-            // Keep swipes and double taps within this rear-page session.
-            return true;
-        }
-        return super.dispatchTouchEvent(event);
-    }
-
-    @Override protected void onSaveInstanceState(Bundle state) {
-        super.onSaveInstanceState(state);
-    }
-
-    private boolean isRecoveryCurrent(long session, long gesture, long deadline) {
-        return currentInstance == this && !isFinishing() && !isDestroyed()
-                && recoveryGeneration.get() == gesture && android.os.SystemClock.elapsedRealtime() <= deadline
-                && ChargingService.mayRecoverCharging(session);
-    }
-
-    private void scheduleDoubleTapRecovery() {
-        if (!ChargingService.mayRecoverCharging(animationSession)) return;
-        if (pendingRecovery != null) recoveryHandler.removeCallbacks(pendingRecovery);
-        final long gesture = recoveryGeneration.incrementAndGet();
-        final long session = animationSession;
-        final long deadline = android.os.SystemClock.elapsedRealtime() + 2500;
-        pendingRecoveryDeadline = deadline;
-        final int task = rearTaskId;
-        final int level = getIntent().getIntExtra("batteryLevel", 0);
-        final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
-        final java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
-        Log.i(TAG, "Charging double tap observed; checking for a system sleep transition");
-        pendingRecovery = () -> RearAnimationManager.LAUNCHES.execute(() -> {
-            if (started.get() || attempts.incrementAndGet() > 2 || !isRecoveryCurrent(session, gesture, deadline)) return;
-            ITaskService service = ChargingService.getTaskService();
-            if (service == null) return;
-            try {
-                String foreground = service.getForegroundAppOnDisplay(1);
-                // Do not cover a notification, a projected app, or an unknown task.
-                if (foreground == null || !foreground.startsWith("com.xiaomi.subscreencenter:")) {
-                    Log.i(TAG, "Double-tap recovery skipped: rear home is not foreground");
-                    return;
-                }
-                if (!isRecoveryCurrent(session, gesture, deadline)) return;
-                if (!started.compareAndSet(false, true)) return;
-                android.os.Bundle extras = new android.os.Bundle();
-                extras.putInt("batteryLevel", level);
-                extras.putInt("rearTaskId", task);
-                extras.putLong("animationSession", session);
-                boolean restored = service.launchRearActivity(getPackageName() + "/" + RearScreenChargingActivity.class.getName(), extras);
-                if (!restored) started.set(false);
-                Log.i(TAG, "Double-tap charging recovery requested: " + restored);
-            } catch (Exception e) {
-                started.set(false);
-                Log.w(TAG, "Double-tap charging recovery failed", e);
-            }
-        });
-        // At most two checks for this gesture, never a watchdog or repeated relaunch.
-        recoveryHandler.postDelayed(pendingRecovery, 350);
-    }
-
-    @Override protected void onPause() {
-        // A front-screen lock can pause this rear Activity while its surface remains visible.
-        // Only hide if the window actually migrates off display 1.
-        ensureRearDisplay();
-        ChargingService.chargingPagePaused(animationSession);
-        super.onPause();
-        if (pendingRecovery != null && android.os.SystemClock.elapsedRealtime() <= pendingRecoveryDeadline) {
-            // The OEM has moved the charging page away. Try promptly; the original delayed
-            // check remains as a bounded fallback if task visibility has not settled yet.
-            recoveryHandler.postDelayed(pendingRecovery, 30);
-        }
-    }
-
-    @Override protected void onStop() {
+    private void park() {
+        if (!contentInitialized || isFinishing() || isDestroyed()) return;
         chargingPageStarted = false;
-        recoveryHandler.removeCallbacks(sampleBattery);
-        if (panelPreferences != null) panelPreferences.unregisterOnSharedPreferenceChangeListener(panelSettingsListener);
-        ChargingService.chargingPagePaused(animationSession);
-        super.onStop();
+        handler.removeCallbacks(sampleBattery);
+        findViewById(R.id.charging_container).setVisibility(View.INVISIBLE);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(false);
+        moveTaskToBack(true);
+        Log.i(TAG, "Rear task parked=" + getTaskId());
     }
-
-    @Override public void onBackPressed() {
-        ChargingService.dismissChargingPage(animationSession);
-        super.onBackPressed();
+    @Override protected void onPause() { super.onPause(); ChargingService.chargingPagePaused(animationSession); }
+    @Override protected void onStop() {
+        activityStarted = false;
+        chargingPageStarted = false;
+        handler.removeCallbacks(activate);
+        handler.removeCallbacks(sampleBattery);
+        super.onStop(); ChargingService.chargingPagePaused(animationSession);
     }
-
-    @Override
-    public void onConfigurationChanged(android.content.res.Configuration config) {
-        super.onConfigurationChanged(config);
+    @Override public void onBackPressed() { ChargingService.dismissChargingPage(animationSession); park(); }
+    @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
         if (contentInitialized && ensureRearDisplay()) {
             View container = findViewById(R.id.charging_container);
-            applySafeArea(findViewById(R.id.charging_panel), container.getWidth(), container.getHeight());
+            applySafeArea(panelView, container.getWidth(), container.getHeight());
         }
     }
-
-    @Override public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (contentInitialized && !ensureRearDisplay()) return;
-    }
-
-    @Override
-    protected void onDestroy() {
-        recoveryGeneration.incrementAndGet();
-        if (pendingRecovery != null) recoveryHandler.removeCallbacks(pendingRecovery);
-        recoveryHandler.removeCallbacks(sampleBattery);
-        recoveryHandler.removeCallbacks(finishBriefDisplay);
-        long destroyTime = System.currentTimeMillis();
-        if (finishReceiverRegistered) unregisterReceiver(finishReceiver);
-
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        if (receiverRegistered) unregisterReceiver(finishReceiver);
+        if (panelPreferences != null) panelPreferences.unregisterOnSharedPreferenceChangeListener(panelSettingsListener);
+        if (currentInstance == this) currentInstance = null;
         super.onDestroy();
-        
-        // 检查是否是当前实例，防止旧实例干扰新实例
-        if (this != currentInstance) {
-            Log.w(TAG, String.format("[%tT.%tL] ⚠️ 这是旧实例，跳过恢复操作", destroyTime, destroyTime));
-            return;
-        }
-        
-        // 通知动画管理器：充电动画结束
-        currentInstance = null;
-        if (isChangingConfigurations()) return;
-        if (ChargingService.retainChargingSession(animationSession, isFinishing())) return;
-        boolean shouldRestore = RearAnimationManager.endAnimation(RearAnimationManager.AnimationType.CHARGING, animationSession);
-        
-        // 只有正常结束时才恢复Launcher，被打断时不恢复
-        if (!shouldRestore) {
-            Log.d(TAG, String.format("[%tT.%tL] 🔄 充电动画被打断，跳过恢复Launcher", destroyTime, destroyTime));
-            return;
-        }
-        
-        // 在背屏恢复投送app或官方Launcher（仅当在背屏时）
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            int currentDisplayId = getDisplay() != null ? getDisplay().getDisplayId() : 0;
-            Log.d(TAG, String.format("[%tT.%tL] 📍 当前displayId=%d", destroyTime, destroyTime, currentDisplayId));
-            
-            if (currentDisplayId == 1) {
-                final int finalTaskId = rearTaskId;
-                
-                // 在后台线程执行恢复操作，不阻塞onDestroy
-                RearAnimationManager.LAUNCHES.execute(() -> {
-                    try {
-                        if (RearAnimationManager.getGeneration() != animationSession) return;
-                        
-                        if (finalTaskId > 0) {
-                            Log.d(TAG, "⚡ 恢复投送app (taskId=" + finalTaskId + ")");
-                            restoreProjectedApp(finalTaskId);
-                        } else {
-                            Log.d(TAG, "⚡ 恢复官方Launcher");
-                            restoreOfficialLauncher();
-                        }
-                    } catch (Exception e) {
-                        Log.e(TAG, "Error in restore thread", e);
-                    }
-                });
-            }
-        }
+        ChargingService.chargingPagePaused(animationSession);
     }
-    
-    private void restoreProjectedApp(int taskId) {
-        // The existing keeper owns its persisted identity. Do not recreate it from stale tile state.
-        RearScreenKeeperService.resumeMonitoring();
-    }
-
-    private void restoreOfficialLauncher() {
-        try {
-            ITaskService service = ChargingService.getTaskService();
-            if (service != null) service.enableSubScreenLauncher();
-        } catch (Exception e) { Log.w(TAG, "Launcher restore failed", e); }
-        finally { RearScreenKeeperService.resumeMonitoring(); }
-    }
-    
-    /**
-     * 在inflate布局之前强制使用背屏DPI
-     */
     private void forceRearScreenDensityBeforeInflate() {
         try {
             // 从缓存获取背屏DPI（适配所有小米双屏设备）

@@ -125,6 +125,13 @@ public class MainActivity extends FlutterActivity {
                         }
                         editor.apply(); result.success(true); break;
                     }
+                    case "retryRearDisplay":
+                        ContextCompat.startForegroundService(this, new Intent(this, ChargingService.class).putExtra("retryDisplay", true));
+                        result.success(null); break;
+                    case "openAppSettings":
+                        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:" + getPackageName())));
+                        result.success(null); break;
                     case "getBatteryDashboard": result.success(dashboard()); break;
                     default: result.notImplemented();
                 }
@@ -160,6 +167,8 @@ public class MainActivity extends FlutterActivity {
         values.put("temperature", finite(temperature)); values.put("level", level);
         values.put("temperatureAlert", connected && ChargingService.temperatureAlertActive());
         values.put("connected", connected);
+        values.put("rearDisplayStatus", ChargingService.displayStatus());
+        values.put("rearTaskPrepared", RearScreenChargingActivity.isPrepared());
         values.put("state", status == 2 ? "charging" : status == 5 ? "full" : status == 3 ? "discharging" : status == 4 ? "paused" : "unknown");
         values.put("peak", session == null ? null : finite(session.peak * multiplier));
         values.put("elapsedMs", session == null ? null : session.elapsedMs);

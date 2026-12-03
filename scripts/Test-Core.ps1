@@ -41,3 +41,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Rear launch/recovery tests failed' }
 
 & $java -cp $output com.tgwgroup.MiRearScreenSwitcher.RearChargeChartTest
 if ($LASTEXITCODE -ne 0) { throw 'Adaptive chart tests failed' }
+
+& $java -cp $output com.tgwgroup.MiRearScreenSwitcher.RearChargeTaskTest
+if ($LASTEXITCODE -ne 0) { throw 'Rear task identity tests failed' }

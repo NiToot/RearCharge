@@ -75,6 +75,14 @@ final class TaskSnapshot {
         for (Task task : tasks) if (normalized.equals(task.componentName)) return task;
         return null;
     }
+    Task reusableRearTask(String component) {
+        String normalized = normalizeComponent(component);
+        for (Task task : tasks) {
+            if (task.displayId == 1 && normalized.equals(task.componentName)
+                    && isSingleTaskRoot(task)) return task;
+        }
+        return null;
+    }
     static String normalizeComponent(String component) {
         int slash = component.indexOf('/');
         if (slash < 1) throw new IllegalArgumentException("Invalid component");

@@ -62,6 +62,10 @@ final class FrameworkTasks {
         api.getMethod("moveRootTaskToDisplay", int.class, int.class).invoke(service, rootId, displayId);
     }
 
+    void focusTask(int taskId) throws Exception {
+        api.getMethod("setFocusedTask", int.class).invoke(service, taskId);
+    }
+
     synchronized void observe(Runnable changed) throws Exception {
         if (listener != null) return;
         Class<?> listenerApi = Class.forName("android.app.ITaskStackListener");

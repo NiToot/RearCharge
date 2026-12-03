@@ -300,6 +300,18 @@ public class TaskService extends ITaskService.Stub {
             arguments.append(flag).append(CommandRunner.quote(key)).append(' ').append(CommandRunner.quote(String.valueOf(value)));
         }
         try {
+            if (charging && framework != null) {
+                TaskSnapshot.Task existing = snapshot().reusableRearTask(component);
+                if (existing != null) {
+                    // A parked task can resume without a new Activity start. HyperOS denies
+                    // new rear Activity starts while locked, even for shell callers.
+                    if (!extras.getBoolean("standby", false)) {
+                        wakeDisplay(1);
+                        framework.focusTask(existing.id);
+                    }
+                    return true; // Submitted; ChargingService confirms actual visibility.
+                }
+            }
             wakeDisplay(1);
             // ChargingService confirms actual page visibility and owns retries/cancellation.
             // Avoid holding the shared launch queue for a second, blocking confirmation here.

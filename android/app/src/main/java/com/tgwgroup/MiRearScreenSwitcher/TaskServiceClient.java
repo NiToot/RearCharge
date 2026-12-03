@@ -18,7 +18,7 @@ final class TaskServiceClient {
     private static final ComponentName NAME = new ComponentName(
             BuildConfig.APPLICATION_ID, TaskService.class.getName());
     private static final Shizuku.UserServiceArgs ARGS = new Shizuku.UserServiceArgs(NAME)
-            .tag("mrss-task-service").daemon(false).processNameSuffix("task_service").debuggable(false).version(9);
+            .tag("mrss-task-service").daemon(false).processNameSuffix("task_service").debuggable(false).version(10);
     private static final Map<ServiceConnection, IBinder> CLIENTS = new IdentityHashMap<>();
     private static IBinder binder;
     private static ServiceConnection connection;

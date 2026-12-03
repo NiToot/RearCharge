@@ -21,7 +21,9 @@ public final class RearChargeLaunchWindowTest {
         check(!window.claim(1, 4000, true, true, true, true, false), "unplug cancellation invalidates queued work");
         window.start(2, 5000, true);
         check(!window.claim(1, 5000, true, true, true, true, false), "old session cannot recover after replug");
-        check(!window.claim(2, 5000, true, true, true, false, false), "lock recovery waits for a confirmed lock");
+        check(window.claim(2, 5000, true, true, true, false, false), "existing rear task recovery also works when the front is unlocked");
+        window.cancel();
+        window.start(2, 5000, true);
         check(!window.claim(2, 5000, true, true, false, true, false), "brief-display mode does not recover after lock");
         check(!window.claim(2, 5000, false, true, true, true, false), "disconnected power cannot recover");
         check(!window.claim(2, 5000, true, false, true, true, false), "disabled auto-display cannot recover");

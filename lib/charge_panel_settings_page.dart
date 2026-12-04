@@ -323,7 +323,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final name in ChargePanelConfig.layouts)
+                    for (final name in ChargePanelConfig.selectableLayouts)
                       ChoiceChip(
                         key: ValueKey('layout-$name'),
                         label: Text(t('panel_layout_$name')),
@@ -332,6 +332,16 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                       ),
                   ],
                 ),
+                if (!ChargePanelConfig.selectableLayouts.contains(
+                  _config!.layout,
+                )) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    t('panel_legacy_layout_note'),
+                    key: const ValueKey('legacy-layout-note'),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
                 const SizedBox(height: 12),
                 RepaintBoundary(
                   key: const ValueKey('panel-preview'),

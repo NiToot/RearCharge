@@ -67,7 +67,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('layout-classic')), findsOneWidget);
+      expect(find.byKey(const ValueKey('layout-classic')), findsNothing);
+      expect(find.byKey(const ValueKey('legacy-layout-note')), findsOneWidget);
       final bg = find.byKey(const ValueKey('color-background'));
       expect(tester.widget<TextFormField>(bg).controller!.text, '#112233');
       await background('#102030');
@@ -88,8 +89,9 @@ void main() {
       await tester.pumpAndSettle();
       await tap(find.byKey(const ValueKey('apply-rgb')));
       expect(writes, isEmpty, reason: 'The RGB picker only changes the draft');
-      await tap(find.byKey(const ValueKey('layout-classic')));
-      expect(tester.widget<TextFormField>(bg).controller!.text, '#102030');
+      await tap(find.byKey(const ValueKey('layout-trend')));
+      expect(tester.widget<TextFormField>(bg).controller!.text, '#203040');
+      expect(find.byKey(const ValueKey('legacy-layout-note')), findsNothing);
       expect(writes, isEmpty);
       await tap(find.byKey(const ValueKey('layout-ring')));
       await background('#bad');

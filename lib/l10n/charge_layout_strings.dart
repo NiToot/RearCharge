@@ -18,6 +18,7 @@ class ChargeLayoutStrings {
     'panel_layout_classic': 'Large digits',
     'panel_layout_trend': 'Power trend',
     'panel_layout_ring': 'Battery ring',
+    'panel_legacy_layout_note': 'Using your previously saved layout.',
     'panel_preview_note':
         'Demo data. Left blank area represents camera clearance. Each layout saves separately; Save applies it to the rear screen.',
     'panel_showPower': 'Show power',
@@ -99,6 +100,7 @@ class ChargeLayoutStrings {
     'panel_layout_classic': '大字速读',
     'panel_layout_trend': '功率趋势',
     'panel_layout_ring': '环形电量',
+    'panel_legacy_layout_note': '正在使用之前保存的外观。',
     'panel_preview_note': '演示数据，左侧留白为相机避让示意。每种布局独立保存，保存后应用至背屏。',
     'panel_showPower': '显示功率',
     'panel_showStatus': '显示充电状态',
@@ -179,6 +181,7 @@ class ChargeLayoutStrings {
     'panel_layout_classic': '大字速讀',
     'panel_layout_trend': '功率趨勢',
     'panel_layout_ring': '環形電量',
+    'panel_legacy_layout_note': '正在使用先前儲存的外觀。',
     'panel_preview_note': '示範資料，左側留白為相機避讓示意。每種版面獨立儲存，儲存後套用至背屏。',
     'panel_showPower': '顯示功率',
     'panel_showStatus': '顯示充電狀態',

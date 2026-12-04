@@ -31,7 +31,8 @@ class ChargePanelConfig {
     ].where(selected.contains).toList();
   }
 
-  static const layouts = ['classic', 'trend', 'ring'];
+  static const selectableLayouts = ['trend', 'ring'];
+  static const layouts = ['classic', ...selectableLayouts];
   static const metrics = [
     'none',
     'level',

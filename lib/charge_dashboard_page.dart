@@ -91,7 +91,7 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
           '取消定时': '取消定時',
           '关闭时间选择': '關閉時間選擇',
           '背屏外观': '背屏外觀',
-          '三套布局 · RGB 自定义': '三套版面 · RGB 自訂',
+          '布局与 RGB 自定义': '版面與 RGB 自訂',
           'Shizuku 已授权': 'Shizuku 已授權',
           '授权 / 重新检查': '授權 / 重新檢查',
           '背屏控制需要 Shizuku': '背屏控制需要 Shizuku',
@@ -685,7 +685,7 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
                         ),
                         title: Text(tr('背屏外观', 'Rear display style')),
                         subtitle: Text(
-                          tr('三套布局 · RGB 自定义', 'Three layouts · Custom RGB'),
+                          tr('布局与 RGB 自定义', 'Layouts and custom RGB'),
                         ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () async {

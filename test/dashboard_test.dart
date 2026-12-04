@@ -217,7 +217,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('rear-style')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('layout-classic')), findsOneWidget);
+      expect(find.byKey(const ValueKey('layout-classic')), findsNothing);
+      expect(find.byKey(const ValueKey('layout-trend')), findsOneWidget);
+      expect(find.byKey(const ValueKey('layout-ring')), findsOneWidget);
       expect(tester.takeException(), isNull);
       await close(tester);
     },

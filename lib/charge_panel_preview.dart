@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'charge_camera_ring_preview.dart';
 import 'charge_panel_config.dart';
+import 'charge_water_effect_preview.dart';
 
 /// A draft preview only. The Android panel renders actual service snapshots.
 class ChargePanelPreview extends StatelessWidget {
@@ -10,27 +12,42 @@ class ChargePanelPreview extends StatelessWidget {
     required this.profile,
     required this.text,
     this.temperatureAlert = false,
+    this.effects = const {},
   });
   final String layout;
   final Map<String, Object> profile;
   final String Function(String) text;
   final bool temperatureAlert;
+  final Map<String, Object> effects;
   @override
   Widget build(BuildContext context) => AspectRatio(
     aspectRatio: 904 / 572,
     child: ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: CustomPaint(
-        painter: _PanelPainter(layout, Map.of(profile), text, temperatureAlert),
+        painter: _PanelPainter(
+          layout,
+          Map.of(profile),
+          Map.of(effects),
+          text,
+          temperatureAlert,
+        ),
       ),
     ),
   );
 }
 
 class _PanelPainter extends CustomPainter {
-  _PanelPainter(this.layout, this.p, this.t, this.temperatureAlert);
+  _PanelPainter(
+    this.layout,
+    this.p,
+    this.effects,
+    this.t,
+    this.temperatureAlert,
+  );
   final String layout;
   final Map<String, Object> p;
+  final Map<String, Object> effects;
   final String Function(String) t;
   final bool temperatureAlert;
   double get multiplier =>
@@ -88,16 +105,33 @@ class _PanelPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawColor(color('background'), BlendMode.src);
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width * .3, size.height),
-      Paint()..color = Colors.black,
-    );
-    canvas.drawLine(
-      Offset(size.width * .3, 0),
-      Offset(size.width * .3, size.height),
-      Paint()..color = Colors.white24,
-    );
+    final background = color('background');
+    final water = effects['waterLevelEnabled'] == true;
+    final cameras = effects['cameraRingsEnabled'] == true;
+    canvas.drawColor(background, BlendMode.src);
+    if (water) {
+      drawChargeWaterPreview(canvas, size, background);
+    } else if (!cameras) {
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, size.width * .3, size.height),
+        Paint()..color = Colors.black,
+      );
+    }
+    if (cameras) {
+      drawChargeCameraRingsPreview(
+        canvas,
+        size,
+        effects,
+        temperatureAlert: temperatureAlert,
+        multiplier: multiplier,
+      );
+    } else if (!water) {
+      canvas.drawLine(
+        Offset(size.width * .3, 0),
+        Offset(size.width * .3, size.height),
+        Paint()..color = Colors.white24,
+      );
+    }
     canvas.save();
     final s = math.min(size.width * .7 / 600, size.height / 500);
     canvas.translate(
@@ -105,11 +139,11 @@ class _PanelPainter extends CustomPainter {
       (size.height - 500 * s) / 2,
     );
     canvas.scale(s);
-    final ink = color('background').computeLuminance() > .18
+    final ink = background.computeLuminance() > .18
         ? const Color(0xFF191A21)
         : const Color(0xFFF8F8F2);
     final fields = ChargePanelConfig.visibleMetrics(layout, p);
-    final warning = color('background').computeLuminance() > .18
+    final warning = background.computeLuminance() > .18
         ? const Color(0xFF9C4E00)
         : const Color(0xFFFFB86C);
     if (temperatureAlert || on('showStatus')) {

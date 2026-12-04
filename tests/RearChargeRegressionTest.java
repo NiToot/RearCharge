@@ -40,6 +40,10 @@ public final class RearChargeRegressionTest {
 
         Map<String, Object> defaults = RearChargeSettings.fromStored(Map.of());
         check("trend".equals(defaults.get("layout")), "new installations default to the compact trend layout");
+        check(Boolean.FALSE.equals(defaults.get("waterLevelEnabled"))
+                && Boolean.FALSE.equals(defaults.get("cameraRingsEnabled"))
+                && Boolean.FALSE.equals(defaults.get("cameraRingsCustomPalette")),
+                "existing layouts start with optional effects off");
         Map<String, Object> migrated = RearChargeSettings.fromStored(Map.of(
                 "showPower", false, "showLevel", true, "showTemperature", false,
                 "background", "#112233", "powerColor", "#abcdef"));
@@ -97,6 +101,27 @@ public final class RearChargeRegressionTest {
         saved = RearChargeSettings.validate(custom);
         check("1.25".equals(saved.get("powerMultiplier")) && "2".equals(saved.get("cellCount"))
                 && Boolean.FALSE.equals(saved.get("detailsEnabled")), "manual calibration and details preference roundtrip");
+        custom.put("waterLevelEnabled", true);
+        custom.put("cameraRingsEnabled", true);
+        custom.put("cameraRingsCustomPalette", true);
+        custom.put("cameraRingBatteryLow", "#123abc");
+        custom.put("cameraRingTempHot", "#ff784b");
+        custom.put("trend.background", "#102030");
+        saved = RearChargeSettings.fromStored(RearChargeSettings.validate(custom));
+        check(Boolean.TRUE.equals(saved.get("waterLevelEnabled")) && Boolean.TRUE.equals(saved.get("cameraRingsEnabled"))
+                && Boolean.TRUE.equals(saved.get("cameraRingsCustomPalette")), "both independent effects survive a settings round trip");
+        check("#123ABC".equals(saved.get("cameraRingBatteryLow")) && "#FF784B".equals(saved.get("cameraRingTempHot"))
+                && "#102030".equals(saved.get("trend.background")), "ring colors preserve the underlying layout and palette");
+        custom.put("cameraRingPower", "#00AAFF");
+        rejects(custom, "the power half stays in an allowed purple shade");
+        custom.put("cameraRingPower", "#BD93F9");
+        custom.put("waterLevelEnabled", "true");
+        rejects(custom, "effect switches accept booleans only");
+        custom.keySet().removeIf(key -> key.startsWith("cameraRing") || key.equals("waterLevelEnabled"));
+        check(!RearChargeSettings.validate(custom).containsKey("cameraRingsEnabled"),
+                "an older save payload does not overwrite appearance effects");
+        check("#50FA7B".equals(RearChargeSettings.fromStored(Map.of("cameraRingBatteryFull", "#ff0000"))
+                .get("cameraRingBatteryFull")), "invalid saved full-charge shades recover to green");
 
         System.out.println("PASS: " + assertions + " rear charge regression assertions");
     }

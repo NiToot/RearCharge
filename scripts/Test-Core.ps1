@@ -12,6 +12,7 @@ $sources += Join-Path $sourceRoot 'TemperatureAlert.java'
 $sources += Join-Path $sourceRoot 'RearChargeLaunchWindow.java'
 $sources += Join-Path $sourceRoot 'RearChargeDisplayControls.java'
 $sources += Join-Path $sourceRoot 'RearChargeChart.java'
+$sources += Join-Path $sourceRoot 'RearCameraRingStyle.java'
 $sources += Get-ChildItem (Join-Path $projectRoot 'tests/android-stubs') -Filter '*.java' -Recurse | ForEach-Object FullName
 $sources += Get-ChildItem (Join-Path $projectRoot 'tests') -Filter '*Test.java' | ForEach-Object FullName
 & $javac -encoding UTF-8 --release 11 -d $output $sources
@@ -27,6 +28,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Liquid regression tests failed' }
 
 & $java -cp $output com.tgwgroup.MiRearScreenSwitcher.RearChargeRegressionTest
 if ($LASTEXITCODE -ne 0) { throw 'Rear charge regression tests failed' }
+
+& $java -cp $output com.tgwgroup.MiRearScreenSwitcher.RearCameraRingStyleTest
+if ($LASTEXITCODE -ne 0) { throw 'Camera ring style regression tests failed' }
 
 & $java -cp $output com.tgwgroup.MiRearScreenSwitcher.RearChargeSessionTest
 if ($LASTEXITCODE -ne 0) { throw 'Charge session regression tests failed' }

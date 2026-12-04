@@ -122,6 +122,31 @@ void main() {
         reason: 'A failed write retains every draft',
       );
       expect(find.text('Charging page settings saved.'), findsOneWidget);
+
+      final water = find.byKey(const ValueKey('effect-waterLevelEnabled'));
+      final camera = find.byKey(const ValueKey('effect-cameraRingsEnabled'));
+      expect(tester.widget<SwitchListTile>(water).value, isFalse);
+      expect(tester.widget<SwitchListTile>(camera).value, isFalse);
+      await tap(water);
+      await tap(camera);
+      await tap(find.byKey(const ValueKey('camera-palette-custom')));
+      await tap(
+        find.byKey(const ValueKey('effect-color-cameraRingBatteryLow')),
+      );
+      await tester.drag(
+        find.byKey(const ValueKey('rgb-G')),
+        const Offset(-1000, 0),
+      );
+      await tester.pumpAndSettle();
+      await tap(find.byKey(const ValueKey('apply-rgb')));
+      await tap(find.byKey(const ValueKey('save-profile')));
+      expect(writes.length, 3);
+      expect(writes.last['waterLevelEnabled'], true);
+      expect(writes.last['cameraRingsEnabled'], true);
+      expect(writes.last['cameraRingsCustomPalette'], true);
+      expect(writes.last['cameraRingBatteryLow'], '#FF0066');
+      expect(writes.last['ring.background'], '#ABCDEF');
+      expect(writes.last['ring.powerColor'], '#FF00EF');
       expect(tester.takeException(), isNull);
     },
   );

@@ -50,12 +50,33 @@ class ChargePanelConfig {
     'detailColor',
     'chartColor',
   ];
+  static const cameraColorDefaults = {
+    'cameraRingBatteryLow': '#FF6B66',
+    'cameraRingBatteryMid': '#FFBD57',
+    'cameraRingBatteryFull': '#50FA7B',
+    'cameraRingTempCool': '#76DEF0',
+    'cameraRingTempWarm': '#FFB65C',
+    'cameraRingTempHot': '#FF6257',
+    'cameraRingPower': '#BD93F9',
+  };
+  static const cameraColorChoices = {
+    'cameraRingBatteryFull': ['#50FA7B', '#72F1A6', '#30D86B'],
+    'cameraRingTempHot': ['#FF6257', '#FF784B'],
+    'cameraRingPower': ['#BD93F9', '#D8B4FE', '#A987ED'],
+  };
+  static const effectDefaults = <String, Object>{
+    'waterLevelEnabled': false,
+    'cameraRingsEnabled': false,
+    'cameraRingsCustomPalette': false,
+    ...cameraColorDefaults,
+  };
   static final rgb = RegExp(r'^#[0-9A-Fa-f]{6}$');
 
   String layout = 'classic';
   String powerMultiplier = '1.00';
   String cellCount = 'unknown';
   final Map<String, Map<String, Object>> profiles = {};
+  final Map<String, Object> effects = Map.of(effectDefaults);
 
   static Map<String, Object> defaults(String layout) => {
     'showPower': true,
@@ -91,6 +112,19 @@ class ChargePanelConfig {
     }
     if (layouts.contains(stored['layout'])) {
       layout = stored['layout']! as String;
+    }
+    for (final entry in effectDefaults.entries) {
+      final key = entry.key;
+      final value = stored[key];
+      if (entry.value is bool && value is bool) {
+        effects[key] = value;
+      } else if (entry.value is String && value is String) {
+        final color = value.trim().toUpperCase();
+        if (rgb.hasMatch(color) &&
+            (cameraColorChoices[key]?.contains(color) ?? true)) {
+          effects[key] = color;
+        }
+      }
     }
     for (final name in layouts) {
       final profile = defaults(name);
@@ -140,6 +174,7 @@ class ChargePanelConfig {
     'detailsEnabled': false,
     'powerMultiplier': powerMultiplier.trim(),
     'cellCount': cellCount,
+    ...effects,
     for (final name in layouts)
       for (final e in profiles[name]!.entries)
         '$name.${e.key}': colors.contains(e.key)

@@ -9,6 +9,61 @@ import 'package:rear_charge/charge_panel_preview.dart';
 import 'package:rear_charge/l10n/charge_layout_strings.dart';
 
 void main() {
+  testWidgets('effects compose behind the existing data layout', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(904, 572));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final key = GlobalKey();
+
+    Future<ByteData> render(Map<String, Object> effects) async {
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: RepaintBoundary(
+            key: key,
+            child: ChargePanelPreview(
+              layout: 'trend',
+              profile: ChargePanelConfig.defaults('trend'),
+              effects: effects,
+              text: (key) => ChargeLayoutStrings.en[key] ?? key,
+            ),
+          ),
+        ),
+      );
+      final boundary =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      return (await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final pixels = await image.toByteData();
+        image.dispose();
+        return pixels;
+      }))!;
+    }
+
+    int pixel(ByteData bytes, int x, int y) =>
+        bytes.getUint32((y * 904 + x) * 4);
+
+    final baseline = await render({});
+    final cameras = await render({'cameraRingsEnabled': true});
+    expect(pixel(cameras, 260, 143), isNot(pixel(baseline, 260, 143)));
+    for (var y = 0; y < 572; y++) {
+      for (var x = 273; x < 904; x++) {
+        if (pixel(cameras, x, y) != pixel(baseline, x, y)) {
+          fail('Camera rings changed the existing content at ($x, $y).');
+        }
+      }
+    }
+
+    final both = await render({
+      'cameraRingsEnabled': true,
+      'waterLevelEnabled': true,
+    });
+    expect(pixel(both, 260, 143), pixel(cameras, 260, 143));
+    expect(pixel(both, 470, 560), isNot(pixel(baseline, 470, 560)));
+    expect(pixel(both, 470, 22), pixel(baseline, 470, 22));
+  });
+
   testWidgets(
     'stacked presets render in both languages with large text, warnings and long calibrated values',
     (tester) async {

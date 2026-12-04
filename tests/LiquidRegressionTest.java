@@ -20,6 +20,56 @@ public final class LiquidRegressionTest {
         }
         return true;
     }
+    private static float uprightHeight(LiquidSurface surface, float x) {
+        for (int i = 1; i < surface.count(); i++) {
+            if (surface.x[i - 1] <= x && x < surface.x[i]) {
+                float t = (x - surface.x[i - 1]) / (surface.x[i] - surface.x[i - 1]);
+                return surface.y[i - 1] + t * (surface.y[i] - surface.y[i - 1]);
+            }
+        }
+        throw new AssertionError("Missing water surface at x=" + x);
+    }
+    private static void rearChargeIdleRipple() {
+        LiquidSurface surface = new LiquidSurface(5, 4.5f);
+        surface.resize(904, 572);
+        surface.setFill(.50f);
+        check(Math.abs(uprightHeight(surface, 113) - 291) < .03f
+                        && Math.abs(uprightHeight(surface, 339) - 281) < .03f,
+                "Charging water rests within five design pixels of the fill line");
+        run(surface, 135);
+        check(Math.abs(uprightHeight(surface, 113) - 281) < .03f
+                        && Math.abs(uprightHeight(surface, 339) - 291) < .03f,
+                "The charging ripple reverses after half its 4.5-second cycle");
+        run(surface, 135);
+        check(Math.abs(uprightHeight(surface, 113) - 291) < .03f && bounded(surface, 904, 572, .50f),
+                "A whole ripple cycle returns to the same crest and fill area");
+    }
+    private static void rearChargeGyroAssist() {
+        LiquidSurface assisted = new LiquidSurface(5, 4.5f);
+        LiquidSurface unassisted = new LiquidSurface(5, 4.5f);
+        for (LiquidSurface surface : new LiquidSurface[]{assisted, unassisted}) {
+            surface.resize(904, 572);
+            surface.setFill(.5f);
+            surface.setGravity(6.9f, 6.9f);
+        }
+        assisted.setAngularRate(3);
+        run(assisted, 8);
+        run(unassisted, 8);
+        check(assisted.angle() > unassisted.angle() + .03f,
+                "Gyro assists the tilt response during a quick rotation");
+        assisted.setAngularRate(0);
+        run(assisted, 240);
+        run(unassisted, 240);
+        check(Math.abs(assisted.angle() - Math.PI / 4) < .005
+                        && assisted.count() == unassisted.count() && bounded(assisted, 904, 572, .50f),
+                "The same gravity and fill determine the surface after rotation stops");
+        for (int i = 0; i < assisted.count(); i++) {
+            if (Math.abs(assisted.x[i] - unassisted.x[i]) > .01f
+                    || Math.abs(assisted.y[i] - unassisted.y[i]) > .01f) {
+                throw new AssertionError("Gyro-driven slosh must decay to the idle ripple");
+            }
+        }
+    }
     private static void state(LiquidSurface s, PrintWriter out, float seconds) {
         out.printf(Locale.ROOT, "{\"angle\":%.6f,\"area\":%.6f,\"phase\":%.6f,\"points\":[", s.angle(), s.areaFraction(), s.wavePhase());
         for (int i = 0; i < s.count(); i++) {
@@ -85,6 +135,8 @@ public final class LiquidRegressionTest {
         check(Math.abs(a.angle()) < .0001, "Sloshing damps back to rest");
         float[] bubble = new float[2]; a.bubble(.2f, .5f, bubble);
         check(Math.abs(bubble[0] - 904 * .2f) < .1, "Original upright bubble horizontal placement");
+        rearChargeIdleRipple();
+        rearChargeGyroAssist();
         if (args.length > 0) {
             try (PrintWriter writer = new PrintWriter(args[0])) {
                 LiquidSurface visual = create(.42f); run(visual, 60);

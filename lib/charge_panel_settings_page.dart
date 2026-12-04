@@ -24,6 +24,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
   String? _message;
   String t(String key) => AppLocalizations.of(context).translate(key);
   Map<String, Object> get p => _config!.active;
+  Map<String, Object> get effects => _config!.effects;
 
   @override
   void initState() {
@@ -125,15 +126,24 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
     final hex = ChargePanelConfig.rgb.hasMatch(raw)
         ? raw
         : ChargePanelConfig.defaults(_config!.layout)[key]! as String;
+    final choice = await _showRgbPicker(t('panel_color_$key'), hex);
+    if (!mounted || choice == null) return;
+    _edit(() {
+      p[key] = choice;
+      _controllers[key]!.text = choice;
+    });
+  }
+
+  Future<String?> _showRgbPicker(String title, String hex) {
     final number = int.parse(hex.substring(1), radix: 16);
     final channels = [(number >> 16) & 255, (number >> 8) & 255, number & 255];
     String selected() =>
         '#${channels.map((v) => v.toRadixString(16).padLeft(2, '0')).join().toUpperCase()}';
-    final choice = await showDialog<String>(
+    return showDialog<String>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
-          title: Text(t('panel_color_$key')),
+          title: Text(title),
           content: SizedBox(
             width: 300,
             child: Column(
@@ -184,11 +194,6 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
         ),
       ),
     );
-    if (!mounted || choice == null) return;
-    _edit(() {
-      p[key] = choice;
-      _controllers[key]!.text = choice;
-    });
   }
 
   Widget _choice(String key, List<String> values, String labelPrefix) =>
@@ -258,6 +263,113 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
         : t('charge_panel_hex_error'),
     onChanged: (v) => _edit(() => p[key] = v),
   );
+
+  Widget _ringSwatch(String hex) => CircleAvatar(
+    radius: 9,
+    backgroundColor: Color(0xFF000000 | int.parse(hex.substring(1), radix: 16)),
+  );
+
+  Widget _cameraColor(String key) {
+    final current = effects[key]! as String;
+    final label = t('panel_color_$key');
+    final choices = ChargePanelConfig.cameraColorChoices[key];
+    if (choices != null) {
+      return DropdownButtonFormField<String>(
+        key: ValueKey('effect-color-$key-$current'),
+        value: current,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
+        ),
+        items: [
+          for (final hex in choices)
+            DropdownMenuItem(
+              value: hex,
+              child: Row(
+                children: [
+                  _ringSwatch(hex),
+                  const SizedBox(width: 10),
+                  Text(hex),
+                ],
+              ),
+            ),
+        ],
+        onChanged: _saving
+            ? null
+            : (hex) {
+                if (hex != null) _edit(() => effects[key] = hex);
+              },
+      );
+    }
+    return ListTile(
+      key: ValueKey('effect-color-$key'),
+      contentPadding: EdgeInsets.zero,
+      title: Text(label),
+      trailing: _ringSwatch(current),
+      enabled: !_saving,
+      onTap: _saving
+          ? null
+          : () async {
+              final choice = await _showRgbPicker(label, current);
+              if (mounted && choice != null) _edit(() => effects[key] = choice);
+            },
+    );
+  }
+
+  Widget _cameraPalette() {
+    final custom = effects['cameraRingsCustomPalette'] == true;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              key: const ValueKey('camera-palette-default'),
+              label: Text(t('panel_camera_palette_default')),
+              selected: !custom,
+              onSelected: _saving
+                  ? null
+                  : (_) => _edit(
+                      () => effects['cameraRingsCustomPalette'] = false,
+                    ),
+            ),
+            ChoiceChip(
+              key: const ValueKey('camera-palette-custom'),
+              label: Text(t('panel_camera_palette_custom')),
+              selected: custom,
+              onSelected: _saving
+                  ? null
+                  : (_) =>
+                        _edit(() => effects['cameraRingsCustomPalette'] = true),
+            ),
+          ],
+        ),
+        if (custom) ...[
+          const SizedBox(height: 8),
+          for (final key in ChargePanelConfig.cameraColorDefaults.keys)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _cameraColor(key),
+            ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: _saving
+                  ? null
+                  : () => _edit(
+                      () =>
+                          effects.addAll(ChargePanelConfig.cameraColorDefaults),
+                    ),
+              child: Text(t('panel_camera_palette_reset')),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
 
   void _palette(String name) {
     final values = switch (name) {
@@ -347,6 +459,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                   key: const ValueKey('panel-preview'),
                   child: ChargePanelPreview(
                     layout: _config!.layout,
+                    effects: effects,
                     profile: {
                       ...p,
                       'powerMultiplier': _config!.powerMultiplier,
@@ -357,10 +470,26 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  t('panel_preview_note'),
+                  t(
+                    effects['waterLevelEnabled'] == true ||
+                            effects['cameraRingsEnabled'] == true
+                        ? 'panel_effect_preview_note'
+                        : 'panel_preview_note',
+                  ),
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 12),
+                for (final key in ['waterLevelEnabled', 'cameraRingsEnabled'])
+                  SwitchListTile(
+                    key: ValueKey('effect-$key'),
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('panel_effect_$key')),
+                    value: effects[key] == true,
+                    onChanged: _saving
+                        ? null
+                        : (value) => _edit(() => effects[key] = value),
+                  ),
+                if (effects['cameraRingsEnabled'] == true) _cameraPalette(),
                 _toggle('showPower'),
                 _toggle('showStatus'),
                 _toggle('showChart'),

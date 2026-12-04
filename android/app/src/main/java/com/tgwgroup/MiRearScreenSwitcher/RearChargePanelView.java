@@ -35,7 +35,6 @@ public final class RearChargePanelView extends View {
     void setProfile(Map<String, Object> settings) {
         profile = settings;
         chartFrame = chart.update(data, multiplier());
-        setBackgroundColor(color("background"));
         invalidate();
     }
 

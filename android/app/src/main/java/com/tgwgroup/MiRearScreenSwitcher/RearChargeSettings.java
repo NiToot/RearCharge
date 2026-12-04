@@ -21,9 +21,20 @@ final class RearChargeSettings {
         return result;
     }
     static final String PREFERENCES = "rear_charge_panel";
+    static final String WATER_LEVEL_ENABLED = "waterLevelEnabled";
+    static final String CAMERA_RINGS_ENABLED = "cameraRingsEnabled";
     static final String[] LAYOUTS = {"classic", "trend", "ring"};
     private static final Pattern RGB = Pattern.compile("#[0-9A-Fa-f]{6}");
     private static final Set<String> METRICS = Set.of("none", "level", "temperature", "elapsed", "peak", "current", "voltage");
+    private static final Map<String, Object> EFFECT_DEFAULTS = Map.of(
+            WATER_LEVEL_ENABLED, false, CAMERA_RINGS_ENABLED, false, "cameraRingsCustomPalette", false,
+            "cameraRingBatteryLow", "#FF6B66", "cameraRingBatteryMid", "#FFBD57", "cameraRingBatteryFull", "#50FA7B",
+            "cameraRingTempCool", "#76DEF0", "cameraRingTempWarm", "#FFB65C", "cameraRingTempHot", "#FF6257",
+            "cameraRingPower", "#BD93F9");
+    private static final Map<String, Set<String>> RING_SHADES = Map.of(
+            "cameraRingBatteryFull", Set.of("#50FA7B", "#72F1A6", "#30D86B"),
+            "cameraRingTempHot", Set.of("#FF6257", "#FF784B"),
+            "cameraRingPower", Set.of("#BD93F9", "#D8B4FE", "#A987ED"));
 
     static Map<String, Object> fromStored(Map<String, ?> stored) {
         Map<String, Object> result = new LinkedHashMap<>();
@@ -31,6 +42,11 @@ final class RearChargeSettings {
         result.put("detailsEnabled", false);
         result.put("powerMultiplier", validMultiplier(stored.get("powerMultiplier")) ? stored.get("powerMultiplier") : "1.00");
         result.put("cellCount", validCells(stored.get("cellCount")) ? stored.get("cellCount") : "unknown");
+        for (Map.Entry<String, Object> effect : EFFECT_DEFAULTS.entrySet()) {
+            String key = effect.getKey();
+            Object value = normalizeEffect(key, effect.getValue(), stored.get(key));
+            result.put(key, value == null ? effect.getValue() : value);
+        }
         for (String layout : LAYOUTS) {
             Map<String, Object> profile = defaults(layout);
             for (Map.Entry<String, Object> entry : profile.entrySet()) {
@@ -57,6 +73,13 @@ final class RearChargeSettings {
         result.put("detailsEnabled", false);
         result.put("powerMultiplier", input.get("powerMultiplier"));
         result.put("cellCount", input.get("cellCount"));
+        for (Map.Entry<String, Object> effect : EFFECT_DEFAULTS.entrySet()) {
+            String key = effect.getKey();
+            if (!input.containsKey(key)) continue;
+            Object value = normalizeEffect(key, effect.getValue(), input.get(key));
+            if (value == null) throw new IllegalArgumentException("Invalid " + key);
+            result.put(key, value);
+        }
         for (String layout : LAYOUTS) {
             Map<String, Object> profile = defaults(layout);
             for (Map.Entry<String, Object> entry : profile.entrySet()) {
@@ -120,6 +143,12 @@ final class RearChargeSettings {
         if (key.equals("textSize")) return Set.of("small", "normal", "large").contains(text) ? text : null;
         if (key.equals("smoothing")) return Set.of("instant", "3s", "5s").contains(text) ? text : null;
         return RGB.matcher(text).matches() ? text.toUpperCase(Locale.ROOT) : null;
+    }
+
+    private static Object normalizeEffect(String key, Object fallback, Object value) {
+        Object normalized = normalize(key, fallback, value);
+        Set<String> shades = RING_SHADES.get(key);
+        return normalized != null && (shades == null || shades.contains(normalized)) ? normalized : null;
     }
 
     private static boolean validMultiplier(Object value) {

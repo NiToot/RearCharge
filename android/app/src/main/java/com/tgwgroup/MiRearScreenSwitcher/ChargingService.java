@@ -337,7 +337,8 @@ public class ChargingService extends Service implements SensorEventListener {
         if (destroyed || prefs == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
         temperatureAlert.update(now, temperature, chargingConnected,
-                prefs.getBoolean("temperature_alert_enabled", true), prefs.getFloat("temperature_alert_threshold", 45));
+                prefs.getBoolean("temperature_alert_enabled", true),
+                prefs.getFloat(TemperatureAlert.THRESHOLD_KEY, TemperatureAlert.DEFAULT_THRESHOLD));
         // Battery broadcasts wake detection; hold the CPU only to confirm a transition.
         updateTemperatureWakeLock(temperatureAlert.confirmationRemainingMs(now));
         if (!temperatureAlert.isActive()) {

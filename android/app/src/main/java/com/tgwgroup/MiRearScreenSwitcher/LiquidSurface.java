@@ -10,11 +10,20 @@ final class LiquidSurface {
     private final float[] ax = new float[CAPACITY], ay = new float[CAPACITY];
     private final float[] bx = new float[CAPACITY], by = new float[CAPACITY];
     final float[] x = new float[CAPACITY], y = new float[CAPACITY];
+    private final float rippleHeight, rippleStep;
     private float width = 1, height = 1, fill, angle, angularVelocity, accumulator, phase;
     private float inputX, inputY = 9.81f, gravityX, gravityY = 9.81f, previousGravity = 9.81f;
+    private float angularRate;
     private float nx, ny = 1, tx = 1, ty, span, depth, offset;
     private int count;
     private float area;
+
+    LiquidSurface() { this(8, 4f / 3f); }
+
+    LiquidSurface(float idleRippleHeight, float idleRipplePeriod) {
+        rippleHeight = idleRippleHeight;
+        rippleStep = STEP * (float) Math.PI * (2 / idleRipplePeriod);
+    }
 
     void resize(float w, float h) {
         if (!Float.isFinite(w) || !Float.isFinite(h) || w <= 0 || h <= 0) return;
@@ -33,6 +42,10 @@ final class LiquidSurface {
         if (!Float.isFinite(gx) || !Float.isFinite(gy)) return;
         inputX = LiquidMotion.finiteClamp(gx, 40);
         inputY = LiquidMotion.finiteClamp(gy, 40);
+    }
+
+    void setAngularRate(float radiansPerSecond) {
+        angularRate = Math.abs(radiansPerSecond) < .05f ? 0 : LiquidMotion.finiteClamp(radiansPerSecond, 6);
     }
 
     void resetClock() { accumulator = 0; }
@@ -60,7 +73,8 @@ final class LiquidSurface {
         float strength = Math.min(2, gravity / 9.81f);
         // When the phone lies flat there is no reliable in-plane down direction. Hold it,
         // damp residual motion, and resume naturally when an in-plane force returns.
-        float error = gravity < .6f ? 0 : wrap((float) Math.atan2(gravityX, gravityY) - angle);
+        // A short rate-based prediction makes the surface respond sooner during a quick turn.
+        float error = gravity < .6f ? 0 : wrap((float) Math.atan2(gravityX, gravityY) - angle + .08f * angularRate);
         float angularAcceleration = 38 * strength * error - 7.5f * angularVelocity;
         angularVelocity = LiquidMotion.finiteClamp(angularVelocity + angularAcceleration * STEP, 7);
         angle = wrap(angle + angularVelocity * STEP);
@@ -83,7 +97,7 @@ final class LiquidSurface {
                 displacement[i] = Math.copySign(limit, displacement[i]); velocity[i] *= -.2f;
             }
         }
-        phase = (phase + STEP * (float) Math.PI * 1.5f) % ((float) Math.PI * 2);
+        phase = (phase + rippleStep) % ((float) Math.PI * 2);
     }
 
     private static float wrap(float value) {
@@ -102,9 +116,9 @@ final class LiquidSurface {
             offset = -depth; return;
         }
         float fade = Math.min(1, Math.min(fill, 1 - fill) * 16);
+        float amplitude = Math.min(rippleHeight, Math.min(width, height) * .025f);
         for (int i = 0; i < POINTS; i++) {
-            // Keep the old 8 px, two-period idle ripple; only its motion gains physics.
-            wave[i] = fade * (displacement[i] + Math.min(8, Math.min(width, height) * .025f)
+            wave[i] = fade * (displacement[i] + amplitude
                     * (float) Math.sin(4 * Math.PI * i / (POINTS - 1) + phase));
         }
         // Solve the clipped polygon's actual area, including ripples and every corner.

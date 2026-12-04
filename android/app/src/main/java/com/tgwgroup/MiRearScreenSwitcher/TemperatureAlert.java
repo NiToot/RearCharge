@@ -2,6 +2,8 @@ package com.tgwgroup.MiRearScreenSwitcher;
 
 /** Charging-only reminder state; never controls charging or thermal protection. */
 final class TemperatureAlert {
+    static final String THRESHOLD_KEY = "temperature_alert_threshold";
+    static final float DEFAULT_THRESHOLD = 45;
     private boolean active;
     private long highSince = -1, coolSince = -1, lastSample = -1;
     private double threshold = Double.NaN;

@@ -79,7 +79,7 @@ public class MainActivity extends FlutterActivity {
                     }
                     case "getTemperatureSettings":
                         result.success(Map.of("enabled", prefs.getBoolean("temperature_alert_enabled", true),
-                                "threshold", prefs.getFloat("temperature_alert_threshold", 45),
+                                "threshold", prefs.getFloat(TemperatureAlert.THRESHOLD_KEY, TemperatureAlert.DEFAULT_THRESHOLD),
                                 "notificationsAllowed", TemperatureNotifications.allowed(this))); break;
                     case "setTemperatureSettings": {
                         Object enabled = call.argument("enabled"), threshold = call.argument("threshold");
@@ -87,9 +87,9 @@ public class MainActivity extends FlutterActivity {
                                 || !TemperatureAlert.validThreshold(((Number) threshold).doubleValue()))
                             throw new IllegalArgumentException("Invalid temperature reminder setting");
                         boolean changed = prefs.getBoolean("temperature_alert_enabled", true) != (Boolean) enabled
-                                || prefs.getFloat("temperature_alert_threshold", 45) != ((Number) threshold).floatValue();
+                                || prefs.getFloat(TemperatureAlert.THRESHOLD_KEY, TemperatureAlert.DEFAULT_THRESHOLD) != ((Number) threshold).floatValue();
                         prefs.edit().putBoolean("temperature_alert_enabled", (Boolean) enabled)
-                                .putFloat("temperature_alert_threshold", ((Number) threshold).floatValue()).apply();
+                                .putFloat(TemperatureAlert.THRESHOLD_KEY, ((Number) threshold).floatValue()).apply();
                         if (changed) ChargingService.resetTemperatureAlert();
                         result.success(true); break;
                     }

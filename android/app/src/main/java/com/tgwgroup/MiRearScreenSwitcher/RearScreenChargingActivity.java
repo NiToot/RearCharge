@@ -30,8 +30,10 @@ public class RearScreenChargingActivity extends Activity {
     private static RearScreenChargingActivity currentInstance;
     private long animationSession = -1;
     private boolean contentInitialized, chargingPageStarted, receiverRegistered, activityStarted;
-    private SharedPreferences panelPreferences;
+    private SharedPreferences panelPreferences, chargingPreferences;
     private RearChargePanelView panelView;
+    private RearChargeWaterView waterView;
+    private RearCameraRingsView cameraRingsView;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable activate = this::activateOrPark;
     private final SharedPreferences.OnSharedPreferenceChangeListener panelSettingsListener = (p,k) -> applyPanelSettings();
@@ -77,7 +79,8 @@ public class RearScreenChargingActivity extends Activity {
         if (rearDisplay() == null || rearDisplay().getDisplayId() != 1) { finish(); return; }
         currentInstance = this;
         // A restored task may be the first component after process recreation.
-        if (getSharedPreferences("mrss_settings", MODE_PRIVATE).getBoolean("charging_animation_enabled", true)) {
+        chargingPreferences = getSharedPreferences("mrss_settings", MODE_PRIVATE);
+        if (chargingPreferences.getBoolean("charging_animation_enabled", true)) {
             try { androidx.core.content.ContextCompat.startForegroundService(this, new Intent(this, ChargingService.class)); }
             catch (RuntimeException error) { Log.w(TAG, "Charge monitoring could not restart", error); }
         }
@@ -86,6 +89,8 @@ public class RearScreenChargingActivity extends Activity {
         View container = findViewById(R.id.charging_container);
         container.setVisibility(View.INVISIBLE);
         panelView = findViewById(R.id.charging_panel);
+        waterView = findViewById(R.id.charging_water_effect);
+        cameraRingsView = findViewById(R.id.charging_camera_rings);
         container.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> applySafeArea(panelView,r-l,b-t));
         panelPreferences = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE);
         panelPreferences.registerOnSharedPreferenceChangeListener(panelSettingsListener);
@@ -117,12 +122,16 @@ public class RearScreenChargingActivity extends Activity {
         findViewById(R.id.charging_container).setVisibility(View.VISIBLE);
         handler.removeCallbacks(sampleBattery);
         sampleBattery.run();
+        waterView.setActive(chargingPageStarted);
         ChargingService.chargingPageActivated(animationSession);
         Log.i(TAG, "Rear task visible session=" + animationSession + " task=" + getTaskId());
     }
     private boolean ensureRearDisplay() {
         if (rearDisplay() != null && rearDisplay().getDisplayId() == 1) return true;
-        if (contentInitialized) findViewById(R.id.charging_container).setVisibility(View.INVISIBLE);
+        if (contentInitialized) {
+            waterView.setActive(false);
+            findViewById(R.id.charging_container).setVisibility(View.INVISIBLE);
+        }
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(false);
         finish(); return false;
@@ -130,6 +139,7 @@ public class RearScreenChargingActivity extends Activity {
     private void park() {
         if (!contentInitialized || isFinishing() || isDestroyed()) return;
         chargingPageStarted = false;
+        waterView.setActive(false);
         handler.removeCallbacks(sampleBattery);
         findViewById(R.id.charging_container).setVisibility(View.INVISIBLE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -141,6 +151,7 @@ public class RearScreenChargingActivity extends Activity {
     @Override protected void onStop() {
         activityStarted = false;
         chargingPageStarted = false;
+        if (waterView != null) waterView.setActive(false);
         handler.removeCallbacks(activate);
         handler.removeCallbacks(sampleBattery);
         super.onStop(); ChargingService.chargingPagePaused(animationSession);
@@ -192,13 +203,21 @@ public class RearScreenChargingActivity extends Activity {
     }
     
     private void applyPanelSettings() {
-        Map<String, Object> settings = RearChargeSettings.profile(RearChargeSettings.fromStored(panelPreferences.getAll()));
-        findViewById(R.id.charging_container).setBackgroundColor(Color.parseColor((String) settings.get("background")));
-        panelView.setProfile(settings);
+        Map<String, Object> settings = RearChargeSettings.fromStored(panelPreferences.getAll());
+        Map<String, Object> profile = RearChargeSettings.profile(settings);
+        int background = Color.parseColor((String) profile.get("background"));
+        findViewById(R.id.charging_container).setBackgroundColor(background);
+        panelView.setProfile(profile);
+        waterView.setEffect(Boolean.TRUE.equals(settings.get(RearChargeSettings.WATER_LEVEL_ENABLED)), background);
+        cameraRingsView.setEffect(Boolean.TRUE.equals(settings.get(RearChargeSettings.CAMERA_RINGS_ENABLED)), settings);
     }
 
     private void refreshBatteryReadings() {
-        panelView.setSnapshot(ChargingService.chargeSnapshot());
+        RearChargeSession.Snapshot snapshot = ChargingService.chargeSnapshot();
+        panelView.setSnapshot(snapshot);
+        waterView.setLevel(snapshot == null ? -1 : snapshot.level);
+        cameraRingsView.setSnapshot(snapshot,
+                chargingPreferences.getFloat(TemperatureAlert.THRESHOLD_KEY, TemperatureAlert.DEFAULT_THRESHOLD));
     }
     private void applySafeArea(View panel, int width, int height) {
         RearDisplayHelper.RearDisplayInfo info = DisplayInfoCache.getInstance().getCachedInfo(this);
@@ -206,6 +225,7 @@ public class RearScreenChargingActivity extends Activity {
         int left = safe.left;
         // The 17 Pro's two cameras are at the left in landscape.
         if (left == 0 && safe.top == 0 && safe.right == 0 && safe.bottom == 0 && width > height) left = Math.round(width * 0.30f);
+        cameraRingsView.setCameraAreaWidth(left);
         FrameLayout.LayoutParams margins = (FrameLayout.LayoutParams) panel.getLayoutParams();
         if (margins.leftMargin == left && margins.topMargin == safe.top
                 && margins.rightMargin == safe.right && margins.bottomMargin == safe.bottom) return;

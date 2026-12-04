@@ -4,6 +4,16 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#0A0B10">
+    <com.tgwgroup.MiRearScreenSwitcher.RearChargeWaterView
+        android:id="@+id/charging_water_effect"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
+    <com.tgwgroup.MiRearScreenSwitcher.RearCameraRingsView
+        android:id="@+id/charging_camera_rings"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
     <com.tgwgroup.MiRearScreenSwitcher.RearChargePanelView
         android:id="@+id/charging_panel"
         android:layout_width="match_parent"

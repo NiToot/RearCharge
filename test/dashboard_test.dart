@@ -50,6 +50,90 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   }
 
+  testWidgets('rear cover pause is off by default and has its own setting', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const RearChargeApp(locale: Locale('zh', 'CN')));
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const ValueKey('rear-cover-pause'));
+    await tester.scrollUntilVisible(toggle, 250);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(
+      calls
+          .singleWhere((call) => call.method == 'setRearCoverPauseEnabled')
+          .arguments,
+      {'enabled': true},
+    );
+    expect(calls.where((call) => call.method == 'setRearCountdown'), isEmpty);
+    await close(tester);
+  });
+
+  testWidgets('rear countdown adjusts by one minute and surfaces expiry', (
+    tester,
+  ) async {
+    var remaining = -1;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'setRearCountdown') {
+            calls.add(call);
+            final minutes = (call.arguments as Map)['minutes'] as int?;
+            remaining = minutes == null ? -1 : minutes * 60000;
+            return true;
+          }
+          if (call.method == 'getBatteryDashboard') {
+            return {
+              ...reading,
+              'rearCountdownRemainingMs': remaining,
+              'rearDisplayStatus': remaining == 0 ? 'timer_expired' : 'visible',
+            };
+          }
+          return reply(call);
+        });
+    await tester.pumpWidget(const RearChargeApp(locale: Locale('zh', 'CN')));
+    await tester.pumpAndSettle();
+    final timer = find.byKey(const ValueKey('rear-countdown'));
+    await tester.scrollUntilVisible(timer, 250);
+    await tester.pumpAndSettle();
+    await tester.tap(timer);
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('rear-countdown-minutes'));
+    String value() => tester.widget<TextField>(input).controller!.text;
+    expect(value(), '10');
+    await tester.tap(find.byTooltip('增加一分钟'));
+    await tester.pumpAndSettle();
+    expect(value(), '11');
+    await tester.tap(find.byTooltip('减少一分钟'));
+    await tester.pumpAndSettle();
+    expect(value(), '10');
+    await tester.enterText(input, '20');
+    expect(value(), '20');
+    await tester.tap(find.text('开始计时'));
+    await tester.pumpAndSettle();
+    expect(
+      calls.firstWhere((call) => call.method == 'setRearCountdown').arguments,
+      {'minutes': 20},
+    );
+    expect(find.text('剩余 20 分钟'), findsOneWidget);
+    remaining = 0;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('倒计时已结束'), findsOneWidget);
+    await tester.tap(timer);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消定时'));
+    await tester.pumpAndSettle();
+    expect(
+      calls.lastWhere((call) => call.method == 'setRearCountdown').arguments,
+      {'minutes': null},
+    );
+    expect(find.text('未设置'), findsOneWidget);
+    await close(tester);
+  });
+
   testWidgets(
     'battery dashboard displays magnitudes and preserves a narrow accessible layout',
     (tester) async {

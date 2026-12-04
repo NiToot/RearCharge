@@ -23,10 +23,16 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.os.BatteryManager;
 import android.os.PowerManager;
 import android.os.IBinder;
 import android.os.Handler;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 
 import rikka.shizuku.Shizuku;
@@ -35,10 +41,18 @@ import rikka.shizuku.Shizuku;
  * 充电状态监听服务
  * 监听电源连接事件，插电后在背屏显示充电电量动画
  */
-public class ChargingService extends Service {
+public class ChargingService extends Service implements SensorEventListener {
+    private static final String COUNTDOWN_DEADLINE = "rear_countdown_deadline";
+    private static final String COUNTDOWN_BOOT = "rear_countdown_boot";
     private volatile boolean destroyed;
     private volatile boolean chargingConnected;
     private final RearChargeSession chargeSession = new RearChargeSession();
+    private final RearChargeDisplayControls displayControls = new RearChargeDisplayControls();
+    private SensorManager sensors;
+    private Sensor rearProximity;
+    private boolean proximityListening;
+    private volatile boolean waitingForProximity;
+    private int bootCount;
     private long lastEstimateAt;
     private long connectionGeneration;
     private boolean telemetryInFlight;
@@ -61,6 +75,11 @@ public class ChargingService extends Service {
     static String displayStatus() {
         ChargingService owner = instance;
         if (owner == null) return "service_stopped";
+        if (owner.chargingConnected && owner.autoDisplayEnabled()) {
+            RearChargeDisplayControls.Pause pause = owner.displayControls.pauseAt(SystemClock.elapsedRealtime());
+            if (pause == RearChargeDisplayControls.Pause.TIMED_OUT) return "timer_expired";
+            if (pause == RearChargeDisplayControls.Pause.COVERED) return "paused_covered";
+        }
         if (RearScreenChargingActivity.isSessionVisible(RearAnimationManager.getGeneration())) return "visible";
         return owner.displayStatus.equals("visible") ? "requesting" : owner.displayStatus;
     }
@@ -68,6 +87,7 @@ public class ChargingService extends Service {
         ChargingService owner = instance;
         if (owner == null || owner.destroyed) return;
         refreshPowerConnection();
+        owner.displayControls.allowRetry();
         owner.startChargingPageIfReady();
         if (shouldDisplayCharging()) owner.requestLockRecovery(); else owner.prepareChargingTask();
     }
@@ -75,6 +95,7 @@ public class ChargingService extends Service {
         ChargingService owner = instance;
         if (owner == null || !shouldDisplayCharging()
                 || !RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, session)) return;
+        if (RearScreenChargingActivity.isSessionVisible(session)) owner.displayControls.finishResume();
         owner.displayStatus = "visible";
         if (owner.chargingAlwaysOnEnabled) owner.startWakeupAndUpdateLoop();
         else if (owner.briefSession != session) {
@@ -82,15 +103,17 @@ public class ChargingService extends Service {
             owner.briefSession = session;
             owner.finishBriefDisplay = () -> {
                 if (!owner.destroyed && !owner.chargingAlwaysOnEnabled
-                        && RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, session)) owner.closeChargingPage();
+                        && RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, session)) {
+                    owner.displayControls.dismissPage();
+                    owner.closeChargingPage();
+                }
             };
             owner.sampleHandler.postDelayed(owner.finishBriefDisplay, 8000);
         }
     }
     static boolean shouldDisplayCharging() {
         ChargingService owner = instance;
-        return owner != null && !owner.destroyed && owner.chargingConnected && owner.prefs != null
-                && owner.prefs.getBoolean("charging_animation_enabled", true)
+        return owner != null && owner.canShowChargingPage()
                 && RearAnimationManager.getCurrentAnimation() == RearAnimationManager.AnimationType.CHARGING;
     }
     static void refreshPowerConnection() {
@@ -99,6 +122,132 @@ public class ChargingService extends Service {
         Intent battery = owner.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (battery != null) owner.updateChargingConnection(battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
     }
+
+    static long countdownRemainingMs() {
+        ChargingService owner = instance;
+        return owner == null || !owner.chargingConnected
+                ? -1 : owner.displayControls.remainingMs(SystemClock.elapsedRealtime());
+    }
+
+    static void setDisplayCountdown(Integer minutes) {
+        ChargingService owner = instance;
+        if (owner == null || owner.destroyed) throw new IllegalStateException("Charging service is unavailable");
+        refreshPowerConnection();
+        if (!owner.chargingConnected) throw new IllegalStateException("Connect power to set a countdown");
+        long now = SystemClock.elapsedRealtime();
+        boolean wasExpired = owner.displayControls.pauseAt(now) == RearChargeDisplayControls.Pause.TIMED_OUT;
+        if (minutes == null) {
+            owner.clearCountdown();
+        } else {
+            long end = owner.displayControls.startCountdown(minutes, now);
+            owner.prefs.edit().putInt(COUNTDOWN_BOOT, owner.bootCount).putLong(COUNTDOWN_DEADLINE, end).apply();
+            owner.scheduleCountdown();
+        }
+        owner.updateProximityMonitoring();
+        if (wasExpired) {
+            owner.displayControls.requestResume();
+            owner.startChargingPageIfReady();
+        }
+    }
+
+    static void refreshCoverSetting() {
+        ChargingService owner = instance;
+        if (owner == null || owner.destroyed) return;
+        owner.displayControls.setCoverEnabled(owner.prefs.getBoolean(RearChargeDisplayControls.COVER_ENABLED_KEY, false));
+        owner.updateProximityMonitoring();
+        owner.resumePausedPage();
+    }
+
+    private boolean autoDisplayEnabled() {
+        return !destroyed && prefs != null && prefs.getBoolean("charging_animation_enabled", true);
+    }
+
+    private boolean canShowChargingPage() {
+        return chargingConnected && autoDisplayEnabled() && !waitingForProximity
+                && displayControls.pauseAt(SystemClock.elapsedRealtime()) == RearChargeDisplayControls.Pause.NONE;
+    }
+
+    private final Runnable countdownElapsed = this::closeExpiredDisplay;
+
+    private void scheduleCountdown() {
+        sampleHandler.removeCallbacks(countdownElapsed);
+        long remaining = displayControls.remainingMs(SystemClock.elapsedRealtime());
+        if (remaining > 0) sampleHandler.postDelayed(countdownElapsed, remaining);
+        else if (remaining == 0) closeExpiredDisplay();
+    }
+
+    private void clearCountdown() {
+        displayControls.clearCountdown();
+        sampleHandler.removeCallbacks(countdownElapsed);
+        prefs.edit().remove(COUNTDOWN_BOOT).remove(COUNTDOWN_DEADLINE).apply();
+    }
+
+    private void closeExpiredDisplay() {
+        if (displayControls.remainingMs(SystemClock.elapsedRealtime()) != 0) return;
+        displayControls.finishResume();
+        stopProximityMonitoring();
+        if (RearAnimationManager.getCurrentAnimation() == RearAnimationManager.AnimationType.CHARGING) closeChargingPage();
+    }
+
+    private final Runnable proximityTimeout = () -> {
+        waitingForProximity = false;
+        resumePausedPage();
+    };
+
+    private void resumePausedPage() {
+        if (displayControls.hasPendingResume()) startChargingPageIfReady();
+    }
+
+    private void updateProximityMonitoring() {
+        if (!chargingConnected || !autoDisplayEnabled() || rearProximity == null
+                || !prefs.getBoolean(RearChargeDisplayControls.COVER_ENABLED_KEY, false)
+                || displayControls.remainingMs(SystemClock.elapsedRealtime()) == 0) {
+            stopProximityMonitoring();
+        } else if (!proximityListening) {
+            proximityListening = sensors.registerListener(this, rearProximity, SensorManager.SENSOR_DELAY_NORMAL, sampleHandler);
+            long session = RearAnimationManager.getGeneration();
+            waitingForProximity = proximityListening && !RearScreenChargingActivity.isSessionVisible(session);
+            if (waitingForProximity) {
+                pauseRequestedChargingPage();
+                sampleHandler.postDelayed(proximityTimeout, 1000);
+            }
+        }
+    }
+
+    private void stopProximityMonitoring() {
+        if (!proximityListening) return;
+        proximityListening = false;
+        waitingForProximity = false;
+        sampleHandler.removeCallbacks(proximityTimeout);
+        sensors.unregisterListener(this, rearProximity);
+        displayControls.setCovered(false);
+    }
+
+    private void pauseRequestedChargingPage() {
+        if (RearAnimationManager.getCurrentAnimation() != RearAnimationManager.AnimationType.CHARGING) return;
+        displayControls.requestResume();
+        closeChargingPage();
+    }
+
+    @Override public void onSensorChanged(SensorEvent event) {
+        if (!proximityListening || event.sensor != rearProximity || event.values.length == 0
+                || !Float.isFinite(event.values[0]) || event.values[0] < 0) return;
+        long now = SystemClock.elapsedRealtime();
+        RearChargeDisplayControls.Pause previous = displayControls.pauseAt(now);
+        boolean wasWaiting = waitingForProximity;
+        sampleHandler.removeCallbacks(proximityTimeout);
+        displayControls.setCovered(RearProximitySensor.isCovered(rearProximity, event.values[0]));
+        waitingForProximity = false;
+        RearChargeDisplayControls.Pause next = displayControls.pauseAt(now);
+        if (next == RearChargeDisplayControls.Pause.TIMED_OUT) closeExpiredDisplay();
+        else if (next == RearChargeDisplayControls.Pause.COVERED) {
+            if (previous != next) pauseRequestedChargingPage();
+        } else if (wasWaiting || previous == RearChargeDisplayControls.Pause.COVERED) {
+            resumePausedPage();
+        }
+    }
+
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     private final TemperatureAlert temperatureAlert = new TemperatureAlert();
     private boolean temperatureNotificationPosted;
     private PowerManager.WakeLock temperatureWakeLock;
@@ -118,6 +267,7 @@ public class ChargingService extends Service {
     private final Runnable sampleTelemetry = new Runnable() {
         @Override public void run() {
             if (destroyed || !chargingConnected) return;
+            closeExpiredDisplay();
             if (!telemetryInFlight) {
                 telemetryInFlight = true;
                 final long connection = connectionGeneration;
@@ -230,8 +380,7 @@ public class ChargingService extends Service {
 
     static boolean mayRecoverCharging(long session) {
         ChargingService owner = instance;
-        return owner != null && !owner.destroyed && owner.chargingConnected
-                && owner.prefs != null && owner.prefs.getBoolean("charging_animation_enabled", true)
+        return owner != null && owner.canShowChargingPage()
                 && owner.prefs.getBoolean("charging_always_on_enabled", true)
                 && RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, session);
     }
@@ -325,13 +474,13 @@ public class ChargingService extends Service {
                 // 延迟后重新启动充电动画
                 new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                     try {
-                        if (destroyed || !chargingConnected || !chargingAlwaysOnEnabled || !prefs.getBoolean("charging_animation_enabled", true)
+                        if (!canShowChargingPage() || !chargingAlwaysOnEnabled
                                 || RearAnimationManager.getGeneration() != finishedSession || RearAnimationManager.isAnimationPlaying()) return;
                         // 通知动画管理器：开始充电动画
                         RearAnimationManager.startAnimation(RearAnimationManager.AnimationType.CHARGING);
                         
                         // 启动充电动画
-                        showChargingOnRearScreen();
+                        showChargingOnRearScreen(false);
                         
                         // 如果常亮模式开启，启动唤醒循环
                         if (chargingAlwaysOnEnabled) {
@@ -375,26 +524,31 @@ public class ChargingService extends Service {
         chargeSession.start(android.os.SystemClock.elapsedRealtime());
         lastEstimateAt = 0;
         if (connected) {
+            updateProximityMonitoring();
+            scheduleCountdown();
             startChargingPageIfReady();
             sampleTelemetry.run();
         } else {
+            clearCountdown();
+            displayControls.finishResume();
+            stopProximityMonitoring();
             closeChargingPage();
             prepareChargingTask();
         }
     }
 
     private void prepareChargingTask() {
-        if (destroyed || preparingTask || primaryLocked() || taskService == null
-                || !prefs.getBoolean("charging_animation_enabled", true)
+        if (preparingTask || !canPrepareChargingTask() || taskService == null
                 || RearScreenChargingActivity.isPrepared()) return;
         preparingTask = true;
         ITaskService service = taskService;
         RearAnimationManager.LAUNCHES.execute(() -> {
             try {
-                if (destroyed || primaryLocked() || !prefs.getBoolean("charging_animation_enabled", true)) return;
+                if (!canPrepareChargingTask()) return;
                 String foreground = service.getForegroundAppOnDisplay(1);
                 if (foreground == null || (!foreground.startsWith("com.xiaomi.subscreencenter:")
                         && !foreground.startsWith(getPackageName() + ":"))) return;
+                if (!canPrepareChargingTask()) return;
                 android.os.Bundle extras = new android.os.Bundle();
                 extras.putBoolean("standby", true);
                 service.launchRearActivity(getPackageName() + "/" + RearScreenChargingActivity.class.getName(), extras);
@@ -403,18 +557,29 @@ public class ChargingService extends Service {
         });
     }
 
-    private void startChargingPageIfReady() {
-        if (destroyed || !chargingConnected || taskService == null
-                || !prefs.getBoolean("charging_animation_enabled", true)
-                || RearAnimationManager.getCurrentAnimation() == RearAnimationManager.AnimationType.CHARGING) return;
+    private boolean canPrepareChargingTask() {
+        return autoDisplayEnabled() && !primaryLocked() && (!chargingConnected || canShowChargingPage());
+    }
 
+    private void startChargingPageIfReady() {
+        if (!chargingConnected || !autoDisplayEnabled()
+                || RearAnimationManager.getCurrentAnimation() == RearAnimationManager.AnimationType.CHARGING) return;
+        RearChargeDisplayControls.Pause pause = displayControls.pauseAt(SystemClock.elapsedRealtime());
+        if (pause == RearChargeDisplayControls.Pause.TIMED_OUT) return;
+        if (pause == RearChargeDisplayControls.Pause.COVERED || waitingForProximity) {
+            displayControls.deferBlockedStart();
+            return;
+        }
+        if (taskService == null) return;
+
+        boolean resumeAfterPause = displayControls.hasPendingResume();
         RearAnimationManager.AnimationType interrupted =
                 RearAnimationManager.startAnimation(RearAnimationManager.AnimationType.CHARGING);
         if (interrupted == RearAnimationManager.AnimationType.NOTIFICATION) {
             RearAnimationManager.sendInterruptBroadcast(this, interrupted);
         }
-        showChargingOnRearScreen();
-        if (chargingAlwaysOnEnabled) startWakeupAndUpdateLoop();
+        showChargingOnRearScreen(resumeAfterPause);
+        if (chargingAlwaysOnEnabled && !resumeAfterPause) startWakeupAndUpdateLoop();
     }
 
     @Override
@@ -428,6 +593,11 @@ public class ChargingService extends Service {
         
         prefs = getSharedPreferences("mrss_settings", Context.MODE_PRIVATE);
         chargingAlwaysOnEnabled = prefs.getBoolean("charging_always_on_enabled", true);
+        displayControls.setCoverEnabled(prefs.getBoolean(RearChargeDisplayControls.COVER_ENABLED_KEY, false));
+        bootCount = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
+        rearProximity = RearProximitySensor.find(sensors);
+        startForeground(NOTIFICATION_ID, RearScreenKeeperService.createServiceNotification(this));
         
         displays = (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
         if (displays != null) displays.registerDisplayListener(displayListener, sampleHandler);
@@ -445,7 +615,13 @@ public class ChargingService extends Service {
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED);  // 监听拔电事件
         Intent battery = registerReceiver(batteryReceiver, filter);
         if (battery != null) {
-            updateChargingConnection(battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
+            boolean connected = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            if (connected && bootCount >= 0 && prefs.getInt(COUNTDOWN_BOOT, -1) == bootCount) {
+                displayControls.restoreCountdown(prefs.getLong(COUNTDOWN_DEADLINE, 0));
+            } else if (prefs.contains(COUNTDOWN_DEADLINE)) {
+                clearCountdown();
+            }
+            updateChargingConnection(connected);
         }
         
         // V3.5: 注册设置变化广播接收器
@@ -459,9 +635,6 @@ public class ChargingService extends Service {
         // 绑定TaskService
         bindTaskService();
         
-        // 启动前台服务保活（使用统一的内核服务通知）
-        startForeground(NOTIFICATION_ID, RearScreenKeeperService.createServiceNotification(this));
-        Log.d(TAG, "✓ 前台服务已启动（使用内核服务通知）");
     }
     
     private static final int NOTIFICATION_ID = 1001; // 与其他Service共用ID
@@ -498,8 +671,12 @@ public class ChargingService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Log.d(TAG, "ChargingService started");
-        if (!prefs.getBoolean("charging_animation_enabled", true)) closeChargingPage();
-        else startChargingPageIfReady();
+        refreshPowerConnection();
+        updateProximityMonitoring();
+        if (!autoDisplayEnabled()) {
+            displayControls.finishResume();
+            closeChargingPage();
+        } else startChargingPageIfReady();
         if (intent != null && intent.getBooleanExtra("retryDisplay", false)) retryDisplay();
         if (!chargingConnected) prepareChargingTask();
         
@@ -533,10 +710,13 @@ public class ChargingService extends Service {
         RearScreenKeeperService.resumeMonitoring();
     }
     
-    private void showChargingOnRearScreen() {
+    private void showChargingOnRearScreen(boolean resumeAfterPause) {
         displayStatus = "requesting";
         projectedRearTaskId = -1;
-        launchWindow.start(RearAnimationManager.getGeneration(), android.os.SystemClock.elapsedRealtime(), false);
+        long session = RearAnimationManager.getGeneration();
+        long now = SystemClock.elapsedRealtime();
+        if (resumeAfterPause) launchWindow.resumeAfterPause(session, now);
+        else launchWindow.start(session, now, false);
         RearScreenChargingActivity.refreshCurrentSession();
         Log.i(TAG, "Plug session requested rear page");
         scheduleDisplayCheck(0);
@@ -566,6 +746,7 @@ public class ChargingService extends Service {
     static void dismissChargingPage(long session) {
         ChargingService owner = instance;
         if (owner != null && RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, session)) {
+            owner.displayControls.dismissPage();
             owner.closeChargingPage();
         }
     }
@@ -588,8 +769,13 @@ public class ChargingService extends Service {
     private void requestLockRecovery() {
         refreshPowerConnection();
         long session = RearAnimationManager.getGeneration();
-        if (!mayRecoverCharging(session)) return;
-        launchWindow.start(session, android.os.SystemClock.elapsedRealtime(), true);
+        long now = SystemClock.elapsedRealtime();
+        if (displayControls.hasPendingResume() && shouldDisplayCharging()) {
+            launchWindow.resumeAfterPause(session, now);
+        } else {
+            if (!mayRecoverCharging(session)) return;
+            launchWindow.start(session, now, true);
+        }
         scheduleDisplayCheck(150);
     }
 
@@ -601,7 +787,7 @@ public class ChargingService extends Service {
     private final Runnable reconcileChargingDisplay = () -> {
         refreshPowerConnection();
         final long session = RearAnimationManager.getGeneration();
-        if (destroyed || !chargingConnected || !prefs.getBoolean("charging_animation_enabled", true)
+        if (!canShowChargingPage()
                 || !RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, session)) {
             launchWindow.cancel();
             stopWakeupLoop();
@@ -630,15 +816,18 @@ public class ChargingService extends Service {
         if (service != null && launchWindow.claim(session, now, chargingConnected,
                 prefs.getBoolean("charging_animation_enabled", true), chargingAlwaysOnEnabled, primaryLocked(), visible)) {
             final boolean recovery = launchWindow.isRecovery();
+            final boolean requiresKeepOn = launchWindow.requiresKeepOn();
             RearAnimationManager.LAUNCHES.execute(() -> {
                 try {
                     if (!launchWindow.enterWorker(session, ticket, android.os.SystemClock.elapsedRealtime())) return;
                     if (!launchAllowed(session, ticket)) return;
                     String foreground = service.getForegroundAppOnDisplay(1);
                     if (recovery) {
-                        if (!mayRecoverCharging(session)) return;
-                        // Unknown/OEM transition: wait for another bounded attempt. Never cover another app.
-                        if (foreground == null) return;
+                        if (requiresKeepOn && !mayRecoverCharging(session)) return;
+                        if (foreground == null) {
+                            if (!requiresKeepOn) wakeSleepingRearForRecovery(service, session, ticket);
+                            return;
+                        }
                         if (!foreground.startsWith("com.xiaomi.subscreencenter:")
                                 && !foreground.startsWith(getPackageName() + ":")) {
                             sampleHandler.post(() -> {
@@ -675,8 +864,21 @@ public class ChargingService extends Service {
         scheduleDisplayCheck(250);
     };
 
+    private void wakeSleepingRearForRecovery(ITaskService service, long session, long ticket)
+            throws android.os.RemoteException {
+        int interactive = service.getRearInteractiveState();
+        android.view.Display rear = displays == null ? null : displays.getDisplay(1);
+        boolean asleep = interactive == 0 || (interactive < 0 && rear != null
+                && rear.getState() == android.view.Display.STATE_OFF);
+        if (asleep && launchAllowed(session, ticket)
+                && launchWindow.claimRecoveryWake(session, ticket, SystemClock.elapsedRealtime())) {
+            acquireWakeLock(10000);
+            service.wakeDisplay(1);
+        }
+    }
+
     private boolean launchAllowed(long session, long ticket) {
-        return !destroyed && chargingConnected && prefs.getBoolean("charging_animation_enabled", true)
+        return canShowChargingPage()
                 && RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.CHARGING, session)
                 && launchWindow.active(session, ticket, android.os.SystemClock.elapsedRealtime());
     }
@@ -691,6 +893,8 @@ public class ChargingService extends Service {
         catch (Exception ignored) { }
         if (displays != null) displays.unregisterDisplayListener(displayListener);
         sampleHandler.removeCallbacks(sampleTelemetry);
+        sampleHandler.removeCallbacks(countdownElapsed);
+        stopProximityMonitoring();
         closeChargingPage();
         TaskServiceClient.unbind(null, taskServiceConnection, false);
 
@@ -748,11 +952,9 @@ public class ChargingService extends Service {
     
     // V3.5: 启动唤醒和更新电量循环
     private void startWakeupAndUpdateLoop() {
-        if (destroyed) return;
-        RearWakeController.acquireKeepingBright(this, this, () -> !destroyed && chargingConnected
-                && prefs.getBoolean("charging_animation_enabled", true)
-                && prefs.getBoolean("charging_always_on_enabled", true)
-                && RearAnimationManager.getCurrentAnimation() == RearAnimationManager.AnimationType.CHARGING);
+        if (!shouldDisplayCharging()) return;
+        RearWakeController.acquireKeepingBright(this, this, () -> shouldDisplayCharging()
+                && prefs.getBoolean("charging_always_on_enabled", true));
     }
     
     // V3.5: 停止唤醒循环

@@ -21,10 +21,17 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
   Timer? _timer;
   Map<String, Object?> _data = {};
   bool _enabled = true, _alwaysOn = true, _shizuku = false;
+  bool _coverPauseEnabled = false, _coverPauseSupported = true;
+  int _countdownMinutes = 10;
   bool _busy = true, _reading = false, _active = true, _readError = false;
   int _generation = 0;
   String get rearStatus => switch (_data['rearDisplayStatus']) {
     'visible' => tr('背屏充电页已显示', 'Charging page is visible'),
+    'paused_covered' => tr('背屏因遮挡已暂停', 'Rear display paused while covered'),
+    'timer_expired' => tr(
+      '倒计时已结束，背屏充电页已关闭',
+      'Countdown ended. Charging page closed.',
+    ),
     'requesting' => tr('正在确认背屏显示…', 'Confirming rear display…'),
     'waiting_system' => tr(
       '等待解锁主屏后恢复',
@@ -67,6 +74,22 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
           '插电自动显示': '插電自動顯示',
           '拔线后退出充电页': '拔線後退出充電頁',
           '充电期间常亮': '充電期間常亮',
+          '遮挡时关闭背屏': '遮擋時關閉背屏',
+          '仅充电时生效，移开遮挡后自动恢复': '僅充電時生效，移開遮擋後自動恢復',
+          '未检测到后置接近传感器': '未偵測到後置接近感應器',
+          '背屏因遮挡已暂停': '背屏因遮擋已暫停',
+          '倒计时已结束，背屏充电页已关闭': '倒數計時已結束，背屏充電頁已關閉',
+          '定时关闭': '定時關閉',
+          '插电后可设置': '插電後可設定',
+          '未设置': '未設定',
+          '倒计时已结束': '倒數計時已結束',
+          '剩余': '剩餘',
+          '时长（分钟）': '時長（分鐘）',
+          '减少一分钟': '減少一分鐘',
+          '增加一分钟': '增加一分鐘',
+          '开始计时': '開始計時',
+          '取消定时': '取消定時',
+          '关闭时间选择': '關閉時間選擇',
           '背屏外观': '背屏外觀',
           '三套布局 · RGB 自定义': '三套版面 · RGB 自訂',
           'Shizuku 已授权': 'Shizuku 已授權',
@@ -108,6 +131,9 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
       if (!mounted) return;
       _enabled = settings?['enabled'] != false;
       _alwaysOn = settings?['alwaysOn'] != false;
+      _coverPauseEnabled = settings?['coverPauseEnabled'] == true;
+      _coverPauseSupported = settings?['coverPauseSupported'] != false;
+      _countdownMinutes = settings?['countdownMinutes'] as int? ?? 10;
       final started = await _channel.invokeMethod<bool>(
         'toggleChargingService',
         {'enabled': _enabled},
@@ -187,27 +213,53 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
 
   void _message(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
-  Future<void> _change(bool enabled, {bool alwaysOn = false}) async {
+  Future<void> _saveControl(
+    String method,
+    Map<String, Object?> arguments,
+    VoidCallback update,
+  ) async {
     setState(() => _busy = true);
     try {
-      final ok = await _channel.invokeMethod<bool>(
-        alwaysOn ? 'setChargingAlwaysOnEnabled' : 'toggleChargingService',
-        {'enabled': enabled},
-      );
+      final ok = await _channel.invokeMethod<bool>(method, arguments);
       if (ok != true) throw StateError('Rejected');
       if (!mounted) return;
-      setState(() {
-        if (alwaysOn) {
-          _alwaysOn = enabled;
-        } else {
-          _enabled = enabled;
-        }
-      });
+      setState(update);
+      await _refresh();
     } catch (_) {
       if (mounted) _message(tr('设置失败，请重试', 'Could not save. Please retry.'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  int get _countdownRemainingMs =>
+      _data['rearCountdownRemainingMs'] as int? ?? -1;
+
+  String get _countdownSummary {
+    if (_data['connected'] != true) {
+      return tr('插电后可设置', 'Connect power to set a timer');
+    }
+    final remaining = _countdownRemainingMs;
+    if (remaining < 0) return tr('未设置', 'Off');
+    if (remaining == 0) return tr('倒计时已结束', 'Countdown ended');
+    final minutes = (remaining + 59999) ~/ 60000;
+    return '${tr('剩余', 'Remaining')} $minutes ${tr('分钟', 'min')}';
+  }
+
+  Future<void> _editCountdown() async {
+    final selection = await showDialog<int>(
+      context: context,
+      builder: (_) => _RearCountdownDialog(
+        minutes: _countdownMinutes,
+        hasCountdown: _countdownRemainingMs >= 0,
+        tr: tr,
+      ),
+    );
+    if (!mounted || selection == null) return;
+    final minutes = selection == 0 ? null : selection;
+    await _saveControl('setRearCountdown', {'minutes': minutes}, () {
+      if (minutes != null) _countdownMinutes = minutes;
+    });
   }
 
   Future<void> _authorize() async {
@@ -568,7 +620,11 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
                           ),
                         ),
                         value: _enabled,
-                        onChanged: _busy ? null : (v) => _change(v),
+                        onChanged: _busy
+                            ? null
+                            : (v) => _saveControl('toggleChargingService', {
+                                'enabled': v,
+                              }, () => _enabled = v),
                       ),
                       const Divider(height: 24),
                       SwitchListTile(
@@ -578,7 +634,46 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
                         value: _alwaysOn,
                         onChanged: _busy
                             ? null
-                            : (v) => _change(v, alwaysOn: true),
+                            : (v) => _saveControl(
+                                'setChargingAlwaysOnEnabled',
+                                {'enabled': v},
+                                () => _alwaysOn = v,
+                              ),
+                      ),
+                      const Divider(height: 24),
+                      SwitchListTile(
+                        key: const ValueKey('rear-cover-pause'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          tr('遮挡时关闭背屏', 'Pause rear display when covered'),
+                        ),
+                        subtitle: Text(
+                          _coverPauseSupported
+                              ? tr(
+                                  '仅充电时生效，移开遮挡后自动恢复',
+                                  'While charging. Resumes when uncovered.',
+                                )
+                              : tr(
+                                  '未检测到后置接近传感器',
+                                  'Rear proximity sensor unavailable',
+                                ),
+                        ),
+                        value: _coverPauseSupported && _coverPauseEnabled,
+                        onChanged: _busy || !_coverPauseSupported
+                            ? null
+                            : (v) => _saveControl('setRearCoverPauseEnabled', {
+                                'enabled': v,
+                              }, () => _coverPauseEnabled = v),
+                      ),
+                      const Divider(height: 24),
+                      ListTile(
+                        key: const ValueKey('rear-countdown'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(tr('定时关闭', 'Turn off after a delay')),
+                        subtitle: Text(_countdownSummary),
+                        trailing: const Icon(Icons.chevron_right),
+                        enabled: !_busy && _data['connected'] == true,
+                        onTap: _editCountdown,
                       ),
                       const Divider(height: 24),
                       ListTile(
@@ -734,6 +829,120 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
           ),
         ),
       ),
+    );
+  }
+}
+
+class _RearCountdownDialog extends StatefulWidget {
+  const _RearCountdownDialog({
+    required this.minutes,
+    required this.hasCountdown,
+    required this.tr,
+  });
+
+  final int minutes;
+  final bool hasCountdown;
+  final String Function(String, String) tr;
+
+  @override
+  State<_RearCountdownDialog> createState() => _RearCountdownDialogState();
+}
+
+class _RearCountdownDialogState extends State<_RearCountdownDialog> {
+  static const _maxMinutes = 0x7fffffff;
+  late final _input = TextEditingController(text: '${widget.minutes}');
+
+  int? get _minutes {
+    final amount = int.tryParse(_input.text);
+    return amount != null && amount > 0 && amount <= _maxMinutes
+        ? amount
+        : null;
+  }
+
+  void _step(int delta) {
+    final value = ((_minutes ?? 0) + delta).clamp(1, _maxMinutes);
+    final text = value.toString();
+    setState(() {
+      _input.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+    });
+  }
+
+  void _confirm() {
+    final minutes = _minutes;
+    if (minutes != null) Navigator.of(context).pop(minutes);
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tr = widget.tr;
+    final minutes = _minutes;
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      title: Row(
+        children: [
+          Expanded(child: Text(tr('定时关闭', 'Turn off after a delay'))),
+          IconButton(
+            tooltip: tr('关闭时间选择', 'Close time picker'),
+            icon: const Icon(Icons.close),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(tr('时长（分钟）', 'Duration (minutes)')),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              IconButton(
+                tooltip: tr('减少一分钟', 'Subtract one minute'),
+                onPressed: (minutes ?? 0) > 1 ? () => _step(-1) : null,
+                icon: const Icon(Icons.remove),
+              ),
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('rear-countdown-minutes'),
+                  controller: _input,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(10),
+                  ],
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+              IconButton(
+                tooltip: tr('增加一分钟', 'Add one minute'),
+                onPressed: minutes == _maxMinutes ? null : () => _step(1),
+                icon: const Icon(Icons.add),
+              ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        if (widget.hasCountdown)
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(0),
+            child: Text(tr('取消定时', 'Cancel countdown')),
+          ),
+        FilledButton(
+          onPressed: minutes == null ? null : _confirm,
+          child: Text(tr('开始计时', 'Start countdown')),
+        ),
+      ],
     );
   }
 }

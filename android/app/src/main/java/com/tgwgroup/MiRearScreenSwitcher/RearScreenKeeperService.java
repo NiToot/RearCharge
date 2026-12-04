@@ -105,16 +105,7 @@ public class RearScreenKeeperService extends Service implements SensorEventListe
                 .getBoolean("flutter.keep_screen_on_enabled", true);
         sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
         if (sensors != null) {
-            for (Sensor sensor : sensors.getSensorList(Sensor.TYPE_ALL)) {
-                String name = sensor.getName().toLowerCase(java.util.Locale.ROOT);
-                boolean rear = name.contains("back") || name.contains("rear");
-                boolean proximity = sensor.getType() == Sensor.TYPE_PROXIMITY || name.contains("proximity");
-                boolean eventSensor = sensor.getReportingMode() == Sensor.REPORTING_MODE_ON_CHANGE;
-                if (rear && proximity && eventSensor
-                        && (rearProximity == null || (!rearProximity.isWakeUpSensor() && sensor.isWakeUpSensor()))) {
-                    rearProximity = sensor;
-                }
-            }
+            rearProximity = RearProximitySensor.find(sensors);
             if (rearProximity != null) Log.i(TAG, "Rear proximity sensor: " + rearProximity.getName());
             else Log.w(TAG, "Rear proximity sensor unavailable");
         }
@@ -242,7 +233,7 @@ public class RearScreenKeeperService extends Service implements SensorEventListe
     };
     @Override public void onSensorChanged(SensorEvent event) {
         if (!proximityEnabled || event.sensor != rearProximity || event.values.length == 0) return;
-        boolean nowCovered = event.values[0] < rearProximity.getMaximumRange() * 0.2f;
+        boolean nowCovered = RearProximitySensor.isCovered(rearProximity, event.values[0]);
         if (nowCovered != covered) {
             covered = nowCovered;
             Log.i(TAG, "Rear proximity covered=" + covered + ", value=" + event.values[0]);

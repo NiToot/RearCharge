@@ -10,6 +10,7 @@ $java = if ($JavaHome) { Join-Path $JavaHome "bin/java$exeSuffix" } else { 'java
 $sources = @('CommandRunner.java', 'TaskSnapshot.java', 'PhysicalDisplayId.java', 'RearAnimationManager.java', 'TaskServiceClient.java', 'LiquidMotion.java', 'LiquidSurface.java', 'RearChargeReadings.java', 'RearChargeSettings.java', 'RearChargeSession.java') | ForEach-Object { Join-Path $sourceRoot $_ }
 $sources += Join-Path $sourceRoot 'TemperatureAlert.java'
 $sources += Join-Path $sourceRoot 'RearChargeLaunchWindow.java'
+$sources += Join-Path $sourceRoot 'RearChargeDisplayControls.java'
 $sources += Join-Path $sourceRoot 'RearChargeChart.java'
 $sources += Get-ChildItem (Join-Path $projectRoot 'tests/android-stubs') -Filter '*.java' -Recurse | ForEach-Object FullName
 $sources += Get-ChildItem (Join-Path $projectRoot 'tests') -Filter '*Test.java' | ForEach-Object FullName
@@ -38,6 +39,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Temperature-alert tests failed' }
 
 & $java -cp $output com.tgwgroup.MiRearScreenSwitcher.RearChargeLaunchWindowTest
 if ($LASTEXITCODE -ne 0) { throw 'Rear launch/recovery tests failed' }
+
+& $java -cp $output com.tgwgroup.MiRearScreenSwitcher.RearChargeDisplayControlsTest
+if ($LASTEXITCODE -ne 0) { throw 'Rear display control tests failed' }
 
 & $java -cp $output com.tgwgroup.MiRearScreenSwitcher.RearChargeChartTest
 if ($LASTEXITCODE -ne 0) { throw 'Adaptive chart tests failed' }

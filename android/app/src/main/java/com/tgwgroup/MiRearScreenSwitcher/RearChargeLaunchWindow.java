@@ -5,9 +5,17 @@ final class RearChargeLaunchWindow {
     private long session = -1, deadline, nextAttempt, queueDeadline;
     private long revision;
     private int attempts;
-    private boolean recovery, inFlight, began;
+    private boolean recovery, needsKeepOn, inFlight, began, wakeRequested;
 
     synchronized void start(long token, long now, boolean lockRecovery) {
+        open(token, now, lockRecovery, lockRecovery);
+    }
+
+    synchronized void resumeAfterPause(long token, long now) {
+        open(token, now, true, false);
+    }
+
+    private void open(long token, long now, boolean recovery, boolean needsKeepOn) {
         if (active(token, now)) return;
         revision++;
         session = token;
@@ -16,7 +24,9 @@ final class RearChargeLaunchWindow {
         attempts = 0;
         inFlight = false;
         began = false;
-        recovery = lockRecovery;
+        wakeRequested = false;
+        this.recovery = recovery;
+        this.needsKeepOn = needsKeepOn;
     }
     synchronized boolean active(long token, long now) {
         return session == token && now < (inFlight && !began ? queueDeadline : deadline);
@@ -26,10 +36,16 @@ final class RearChargeLaunchWindow {
         return revision == ticket && active(token, now);
     }
     synchronized boolean isRecovery() { return recovery; }
+    synchronized boolean requiresKeepOn() { return needsKeepOn; }
+    synchronized boolean claimRecoveryWake(long token, long ticket, long now) {
+        if (!recovery || needsKeepOn || wakeRequested || !active(token, ticket, now)) return false;
+        wakeRequested = true;
+        return true;
+    }
     synchronized boolean claim(long token, long now, boolean plugged, boolean enabled,
             boolean keepOn, boolean locked, boolean visible) {
         if (!active(token, now) || inFlight || attempts >= 4 || now < nextAttempt || !plugged || !enabled
-                || visible || (recovery && !keepOn)) return false;
+                || visible || (needsKeepOn && !keepOn)) return false;
         attempts++;
         inFlight = true;
         queueDeadline = now + 45000;

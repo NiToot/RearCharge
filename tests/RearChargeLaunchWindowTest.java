@@ -64,6 +64,15 @@ public final class RearChargeLaunchWindowTest {
         window.finished(7, canceledTicket, 201001);
         check(!window.claim(7, 202000, true, true, true, true, false), "old completion cannot release the new in-flight claim");
         check(window.enterWorker(7, newTicket, 202000), "new lock worker retains its own claim");
+        window.cancel();
+        window.resumeAfterPause(8, 210000);
+        check(window.isRecovery(), "uncovering uses the recovery path that yields to other rear apps");
+        check(window.claim(8, 210000, true, true, false, true, false), "uncovering can explicitly restore a short display");
+        long resumeTicket = window.ticket();
+        check(window.claimRecoveryWake(8, resumeTicket, 210000), "uncovering can wake a sleeping rear display once");
+        check(!window.claimRecoveryWake(8, resumeTicket, 210001), "the same recovery request cannot repeatedly wake the display");
+        window.cancel();
+        check(!window.claimRecoveryWake(8, resumeTicket, 210002), "a cancelled recovery cannot wake the display");
         System.out.println("PASS: " + assertions + " rear launch/recovery assertions");
     }
 }

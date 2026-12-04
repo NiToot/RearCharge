@@ -68,7 +68,13 @@ public class MainActivity extends FlutterActivity {
                         result.success(null); break;
                     case "getChargingControls": {
                         boolean legacy = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE).getBoolean("flutter.charging_animation_enabled", true);
-                        result.success(Map.of("enabled", prefs.getBoolean("charging_animation_enabled", legacy), "alwaysOn", prefs.getBoolean("charging_always_on_enabled", true)));
+                        result.success(Map.of(
+                                "enabled", prefs.getBoolean("charging_animation_enabled", legacy),
+                                "alwaysOn", prefs.getBoolean("charging_always_on_enabled", true),
+                                "coverPauseEnabled", prefs.getBoolean(RearChargeDisplayControls.COVER_ENABLED_KEY, false),
+                                "coverPauseSupported", RearProximitySensor.find(
+                                        (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE)) != null,
+                                "countdownMinutes", prefs.getInt("rear_countdown_minutes", 10)));
                         break;
                     }
                     case "getTemperatureSettings":
@@ -112,6 +118,22 @@ public class MainActivity extends FlutterActivity {
                         boolean enabled = Boolean.TRUE.equals(call.argument("enabled"));
                         prefs.edit().putBoolean("charging_always_on_enabled", enabled).apply();
                         sendBroadcast(new Intent("com.tgwgroup.MiRearScreenSwitcher.RELOAD_CHARGING_SETTINGS").setPackage(getPackageName()));
+                        result.success(true); break;
+                    }
+                    case "setRearCoverPauseEnabled": {
+                        Object enabled = call.argument("enabled");
+                        if (!(enabled instanceof Boolean)) throw new IllegalArgumentException("Invalid cover pause setting");
+                        prefs.edit().putBoolean(RearChargeDisplayControls.COVER_ENABLED_KEY, (Boolean) enabled).apply();
+                        ChargingService.refreshCoverSetting();
+                        result.success(true); break;
+                    }
+                    case "setRearCountdown": {
+                        Object minutes = call.argument("minutes");
+                        if (minutes != null && (!(minutes instanceof Integer) || (Integer) minutes <= 0)) {
+                            throw new IllegalArgumentException("Countdown must be a positive number of minutes");
+                        }
+                        ChargingService.setDisplayCountdown((Integer) minutes);
+                        if (minutes != null) prefs.edit().putInt("rear_countdown_minutes", (Integer) minutes).apply();
                         result.success(true); break;
                     }
                     case "getChargePanelSettings":
@@ -168,6 +190,7 @@ public class MainActivity extends FlutterActivity {
         values.put("temperatureAlert", connected && ChargingService.temperatureAlertActive());
         values.put("connected", connected);
         values.put("rearDisplayStatus", ChargingService.displayStatus());
+        values.put("rearCountdownRemainingMs", ChargingService.countdownRemainingMs());
         values.put("rearTaskPrepared", RearScreenChargingActivity.isPrepared());
         values.put("state", status == 2 ? "charging" : status == 5 ? "full" : status == 3 ? "discharging" : status == 4 ? "paused" : "unknown");
         values.put("peak", session == null ? null : finite(session.peak * multiplier));

@@ -11,6 +11,7 @@
 <p align="center">Shizuku · No root · Single page · RGB colors · Temperature alerts</p>
 
 <p align="center">
+  <a href="#version-history">Version history</a> ·
   <a href="#previews">Previews</a> ·
   <a href="#installation-and-use">Installation</a> ·
   <a href="docs/BUILDING.md">Build guide (中文)</a> ·
@@ -22,6 +23,24 @@
 The current stable release is **1.3.7 (version code 2025)**. It adds a minute-by-minute rear display timer, independent cover detection, and optional water-level and camera-ring effects. The About dialog now includes a support entry. [Update and usage notes (中文)](docs/RearCharge-1.3.7-使用说明.md)
 
 Rear Charge targets the Xiaomi 17 Pro. For initial setup, open the app while unlocked, authorize Shizuku, and allow lock-screen display and background operation. Lock-screen recovery depends on firmware and background settings.
+
+## Version history
+
+### [v1.3.7](https://github.com/NiToot/RearCharge/releases/tag/v1.3.7) · Rear display controls and effects
+
+Adds a display timer and independent cover detection. An expired timer keeps the display off after uncovering. Optional water level and camera rings show battery level, temperature, and live power. The About screen can save WeChat or Alipay support QR codes.
+
+### [v1.3.6](https://github.com/NiToot/RearCharge/releases/tag/v1.3.6) · Lock-screen recovery
+
+Improves rear-display recovery after reconnecting while locked and fixes brief-display timing and retries when monitoring has stopped. The dashboard now shows actual display status and offers Retry and app settings shortcuts.
+
+### [v1.3.5](https://github.com/NiToot/RearCharge/releases/tag/v1.3.5) · Adaptive chart preview
+
+Embeds the power chart below the live wattage and scales it to valid samples from the last two minutes. Missing samples break the line, and stable readings stay flat.
+
+### [v1.3.4](https://github.com/NiToot/RearCharge/releases/tag/v1.3.4) · Rear charging preview
+
+Adds rootless plug-in display and unplug dismissal through Shizuku, with three single-page layouts, custom RGB colors, battery-side power, estimated charging time, and temperature alerts.
 
 ## Previews
 

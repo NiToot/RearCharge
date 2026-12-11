@@ -173,11 +173,16 @@ public final class RearCameraRingsView extends View {
         display.getRealSize(size);
         if (size.x <= 0 || size.y <= 0) return false;
 
-        DisplayCutout cutout = Build.VERSION.SDK_INT >= 29 ? display.getCutout() : null;
+        Rect insets = new Rect();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            DisplayCutout cutout = display.getCutout();
+            if (cutout != null) {
+                insets.set(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                        cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+            }
+        }
         int turns = RearCameraRingGeometry.clockwiseTurns(size.x, size.y,
-                cutout == null ? 0 : cutout.getSafeInsetLeft(), cutout == null ? 0 : cutout.getSafeInsetTop(),
-                cutout == null ? 0 : cutout.getSafeInsetRight(), cutout == null ? 0 : cutout.getSafeInsetBottom(),
-                rotation);
+                insets.left, insets.top, insets.right, insets.bottom, rotation);
         int[] origin = new int[2];
         getLocationOnScreen(origin);
         float[] upper = RearCameraRingGeometry.windowPoint(RearCameraRingGeometry.UPPER_X, RearCameraRingGeometry.UPPER_Y,

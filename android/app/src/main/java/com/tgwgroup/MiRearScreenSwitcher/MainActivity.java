@@ -20,6 +20,7 @@ import rikka.shizuku.Shizuku;
 
 public class MainActivity extends FlutterActivity {
     private MethodChannel channel;
+    private final SupportCodeSaver supportCodeSaver = new SupportCodeSaver(this);
     private final Shizuku.OnBinderReceivedListener received = this::permissionChanged;
     private final Shizuku.OnBinderDeadListener dead = this::permissionChanged;
     private final Shizuku.OnRequestPermissionResultListener permission = (code, result) -> permissionChanged();
@@ -32,6 +33,7 @@ public class MainActivity extends FlutterActivity {
     }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        supportCodeSaver.restoreState(state);
         Shizuku.addBinderReceivedListenerSticky(received);
         Shizuku.addBinderDeadListener(dead);
         Shizuku.addRequestPermissionResultListener(permission);
@@ -49,6 +51,14 @@ public class MainActivity extends FlutterActivity {
         if (channel != null) channel.setMethodCallHandler(null);
         channel = null;
         super.onDestroy();
+    }
+    @Override public void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        supportCodeSaver.saveState(state);
+    }
+    @Override public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        supportCodeSaver.onActivityResult(requestCode, resultCode, data);
     }
     @Override public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
@@ -136,8 +146,16 @@ public class MainActivity extends FlutterActivity {
                         if (minutes != null) prefs.edit().putInt("rear_countdown_minutes", (Integer) minutes).apply();
                         result.success(true); break;
                     }
-                    case "getChargePanelSettings":
-                        result.success(RearChargeSettings.fromStored(getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE).getAll())); break;
+                    case "saveSupportCode":
+                        supportCodeSaver.save(call.arguments, result); break;
+                    case "getChargePanelSettings": {
+                        Map<String, Object> settings = RearChargeSettings.fromStored(
+                                getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE).getAll());
+                        if (RearCameraRingGeometry.isXiaomi17Pro(Build.MODEL)) {
+                            settings.put("cameraRingGeometry", RearCameraRingGeometry.preview());
+                        }
+                        result.success(settings); break;
+                    }
                     case "setChargePanelSettings": {
                         Map<String, Object> values = RearChargeSettings.validate(call.arguments);
                         SharedPreferences.Editor editor = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE).edit();

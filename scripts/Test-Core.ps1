@@ -13,6 +13,7 @@ $sources += Join-Path $sourceRoot 'RearChargeLaunchWindow.java'
 $sources += Join-Path $sourceRoot 'RearChargeDisplayControls.java'
 $sources += Join-Path $sourceRoot 'RearChargeChart.java'
 $sources += Join-Path $sourceRoot 'RearCameraRingStyle.java'
+$sources += Join-Path $sourceRoot 'RearCameraRingGeometry.java'
 $sources += Get-ChildItem (Join-Path $projectRoot 'tests/android-stubs') -Filter '*.java' -Recurse | ForEach-Object FullName
 $sources += Get-ChildItem (Join-Path $projectRoot 'tests') -Filter '*Test.java' | ForEach-Object FullName
 & $javac -encoding UTF-8 --release 11 -d $output $sources

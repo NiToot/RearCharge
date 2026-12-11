@@ -3,6 +3,7 @@ package com.tgwgroup.MiRearScreenSwitcher;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.hardware.Sensor;
@@ -21,14 +22,14 @@ import androidx.core.graphics.ColorUtils;
 
 /** A full-window water background laid out independently of the charging readings. */
 public final class RearChargeWaterView extends View implements SensorEventListener {
-    private final LiquidSurface surface = new LiquidSurface(5, 4.5f);
+    private final LiquidSurface surface = LiquidSurface.rearCharge();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final float[] mappedMotion = new float[3];
     private final SensorManager sensors;
     private final Choreographer.FrameCallback frame = this::advance;
     private boolean enabled, active, animating, reducedMotion, sensorsRegistered;
-    private int backgroundColor, level;
+    private int level;
     private float scale = 1;
     private long lastFrameNanos, sensorStartNanos, lastGyroNanos;
 
@@ -38,14 +39,39 @@ public final class RearChargeWaterView extends View implements SensorEventListen
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
-    void setEffect(boolean enabled, int backgroundColor) {
-        if (this.enabled == enabled && this.backgroundColor == backgroundColor) return;
+    void setEffect(boolean enabled, int backgroundColor, String customHex) {
+        int tint = waterColor(backgroundColor, customHex);
+        if (this.enabled == enabled && paint.getColor() == tint) return;
         this.enabled = enabled;
-        this.backgroundColor = backgroundColor;
-        // Match the panel's threshold for dark foreground text.
-        paint.setColor(ColorUtils.calculateLuminance(backgroundColor) > .18 ? 0x403CA0AA : 0xA61A4652);
+        paint.setColor(tint);
         updateAnimation();
         invalidate();
+    }
+
+    private static int waterColor(int backgroundColor, String customHex) {
+        double backgroundLuminance = ColorUtils.calculateLuminance(backgroundColor);
+        boolean light = backgroundLuminance > .18;
+        if (customHex.isEmpty()) return light ? 0x403CA0AA : 0xA61A4652;
+
+        int alpha = light ? 0x40 : 0xA6;
+        int rgb = Color.parseColor(customHex) & 0xFFFFFF;
+        // Allow the selected hue to remain visible near the text color cutoff with at least 90% of the original contrast.
+        double limit = light ? Math.min(.18, (backgroundLuminance + .05) * .9 - .05)
+                : Math.max(.18, (backgroundLuminance + .05) / .9 - .05);
+        while (alpha > 0) {
+            int blended = Color.rgb(blendChannel(Color.red(backgroundColor), Color.red(rgb), alpha),
+                    blendChannel(Color.green(backgroundColor), Color.green(rgb), alpha),
+                    blendChannel(Color.blue(backgroundColor), Color.blue(rgb), alpha));
+            double luminance = ColorUtils.calculateLuminance(blended);
+            if (light ? luminance >= limit : luminance <= limit) break;
+            alpha /= 2;
+        }
+        return (alpha << 24) | rgb;
+    }
+
+    private static int blendChannel(int background, int water, int alpha) {
+        // Round to the nearest 8-bit value, matching the Flutter preview.
+        return (background * (255 - alpha) + water * alpha + 127) / 255;
     }
 
     void setActive(boolean pageVisible) {

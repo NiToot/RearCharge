@@ -22,15 +22,18 @@ final class RearChargeSettings {
     }
     static final String PREFERENCES = "rear_charge_panel";
     static final String WATER_LEVEL_ENABLED = "waterLevelEnabled";
+    static final String WATER_LEVEL_COLOR = "waterLevelColor";
     static final String CAMERA_RINGS_ENABLED = "cameraRingsEnabled";
     static final String[] LAYOUTS = {"classic", "trend", "ring"};
     private static final Pattern RGB = Pattern.compile("#[0-9A-Fa-f]{6}");
     private static final Set<String> METRICS = Set.of("none", "level", "temperature", "elapsed", "peak", "current", "voltage");
-    private static final Map<String, Object> EFFECT_DEFAULTS = Map.of(
-            WATER_LEVEL_ENABLED, false, CAMERA_RINGS_ENABLED, false, "cameraRingsCustomPalette", false,
-            "cameraRingBatteryLow", "#FF6B66", "cameraRingBatteryMid", "#FFBD57", "cameraRingBatteryFull", "#50FA7B",
-            "cameraRingTempCool", "#76DEF0", "cameraRingTempWarm", "#FFB65C", "cameraRingTempHot", "#FF6257",
-            "cameraRingPower", "#BD93F9");
+    private static final Map<String, Object> EFFECT_DEFAULTS = Map.ofEntries(
+            Map.entry(WATER_LEVEL_ENABLED, false), Map.entry(WATER_LEVEL_COLOR, ""),
+            Map.entry(CAMERA_RINGS_ENABLED, false), Map.entry("cameraRingsCustomPalette", false),
+            Map.entry("cameraRingBatteryLow", "#FF6B66"), Map.entry("cameraRingBatteryMid", "#FFBD57"),
+            Map.entry("cameraRingBatteryFull", "#50FA7B"), Map.entry("cameraRingTempCool", "#76DEF0"),
+            Map.entry("cameraRingTempWarm", "#FFB65C"), Map.entry("cameraRingTempHot", "#FF6257"),
+            Map.entry("cameraRingPower", "#BD93F9"));
     private static final Map<String, Set<String>> RING_SHADES = Map.of(
             "cameraRingBatteryFull", Set.of("#50FA7B", "#72F1A6", "#30D86B"),
             "cameraRingTempHot", Set.of("#FF6257", "#FF784B"),
@@ -146,6 +149,7 @@ final class RearChargeSettings {
     }
 
     private static Object normalizeEffect(String key, Object fallback, Object value) {
+        if (WATER_LEVEL_COLOR.equals(key) && "".equals(value)) return "";
         Object normalized = normalize(key, fallback, value);
         Set<String> shades = RING_SHADES.get(key);
         return normalized != null && (shades == null || shades.contains(normalized)) ? normalized : null;

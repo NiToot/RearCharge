@@ -56,6 +56,11 @@ final class RearCameraRingStyle {
         return Double.isFinite(watts) ? (float) (SLOT_SWEEP * fraction(watts * (powerMultiplier / 100))) : 0;
     }
 
+    static float powerStartAngle(float sweep) {
+        // Anchor the positive Canvas sweep at the lower end as the lit arc grows upward.
+        return 90 - SLOT_GAP - sweep;
+    }
+
     private static int shade(Map<String, Object> settings, boolean custom, String key, int fallback) {
         Object value = settings.get(key);
         if (custom && value instanceof String && ((String) value).matches("#[0-9A-Fa-f]{6}")) {

@@ -6,6 +6,76 @@ import 'package:rear_charge/l10n/app_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('water color has an independent draft and restores the default', (
+    tester,
+  ) async {
+    const channel = MethodChannel('com.display.switcher/task');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final writes = <Map<String, Object?>>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'getChargePanelSettings':
+          return {'layout': 'trend', 'trend.background': '#102030'};
+        case 'setChargePanelSettings':
+          writes.add(Map<String, Object?>.from(call.arguments as Map));
+          return true;
+      }
+      throw MissingPluginException(call.method);
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      const MaterialApp(
+        localizationsDelegates: [AppLocalizations.delegate],
+        home: ChargePanelSettingsPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> tap(String key) async {
+      final finder = find.byKey(ValueKey(key));
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    const water = 'effect-waterLevelEnabled';
+    const color = 'effect-color-waterLevelColor';
+    const reset = 'reset-water-color';
+    final hex = find.byKey(const ValueKey('water-color-hex'));
+    final apply = find.byKey(const ValueKey('apply-rgb'));
+    expect(find.byKey(const ValueKey(color)), findsNothing);
+    await tap(water);
+    await tap(color);
+    await tap('water-color-#29B6F6');
+    expect(find.text('#29B6F6'), findsOneWidget);
+    await tester.enterText(hex, '#AB9');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+    await tester.enterText(hex, '#645aff');
+    await tester.pumpAndSettle();
+    await tap('apply-rgb');
+    expect(writes, isEmpty);
+
+    await tap(water);
+    expect(find.byKey(const ValueKey(color)), findsNothing);
+    await tap('save-profile');
+    expect(writes.last['waterLevelEnabled'], false);
+    expect(writes.last['waterLevelColor'], '#645AFF');
+    await tap(water);
+    expect(find.byKey(const ValueKey(reset)), findsOneWidget);
+    await tap(reset);
+    await tap('save-profile');
+    expect(writes.last['waterLevelEnabled'], true);
+    expect(writes.last['waterLevelColor'], '');
+    expect(writes.last['cameraRingsEnabled'], false);
+    expect(writes.last['layout'], 'trend');
+    expect(writes.last['trend.background'], '#102030');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'presets keep independent drafts and only commit valid settings',
     (tester) async {

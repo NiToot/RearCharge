@@ -20,7 +20,9 @@ final class LiquidSurface {
 
     LiquidSurface() { this(8, 4f / 3f); }
 
-    LiquidSurface(float idleRippleHeight, float idleRipplePeriod) {
+    static LiquidSurface rearCharge() { return new LiquidSurface(7, 4.5f); }
+
+    private LiquidSurface(float idleRippleHeight, float idleRipplePeriod) {
         rippleHeight = idleRippleHeight;
         rippleStep = STEP * (float) Math.PI * (2 / idleRipplePeriod);
     }

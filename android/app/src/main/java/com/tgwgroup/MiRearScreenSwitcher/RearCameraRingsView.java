@@ -28,7 +28,6 @@ public final class RearCameraRingsView extends View {
     private static final float ESTIMATED_HEIGHT = 572;
     private static final float ESTIMATED_RADIUS = 116;
     private static final float TEMPERATURE_START = 90 + RearCameraRingStyle.SLOT_GAP;
-    private static final float POWER_START = -90 + RearCameraRingStyle.SLOT_GAP;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF batteryBounds = new RectF();
@@ -38,8 +37,8 @@ public final class RearCameraRingsView extends View {
     private RearChargeSession.Snapshot snapshot;
     private double temperatureThreshold;
     private float heatSweep, heatTarget;
-    private int leftSafeWidth;
-    private boolean enabled, geometryDirty = true;
+    private int leftSafeWidth, angleOffset, geometryRotation = -1;
+    private boolean enabled, calibratedGeometry, geometryDirty = true;
 
     public RearCameraRingsView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -54,6 +53,7 @@ public final class RearCameraRingsView extends View {
     }
 
     void setEffect(boolean enabled, Map<String, Object> normalizedSettings) {
+        if (this.enabled != enabled) geometryDirty = true;
         this.enabled = enabled;
         style = RearCameraRingStyle.from(normalizedSettings);
         if (!enabled) finishHeatMotion();
@@ -107,44 +107,52 @@ public final class RearCameraRingsView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         int clearWidth = Math.min(leftSafeWidth, getWidth());
-        if (!enabled || clearWidth <= 0 || getHeight() <= 0) return;
-        if (geometryDirty) updateGeometry(clearWidth);
+        if (!enabled || getWidth() <= 0 || getHeight() <= 0) return;
+        Display display = getDisplay();
+        int rotation = display == null ? -1 : display.getRotation();
+        // A 180-degree turn can leave the size and insets unchanged.
+        if (geometryDirty || rotation != geometryRotation) updateGeometry(clearWidth, display, rotation);
+        if (!calibratedGeometry && clearWidth <= 0) return;
 
         int level = snapshot == null ? -1 : snapshot.level;
         double temperature = snapshot == null ? Double.NaN : snapshot.temperature;
         double watts = snapshot == null ? Double.NaN : snapshot.displayWatts(0);
         int clip = canvas.save();
-        canvas.clipRect(0, 0, clearWidth, getHeight());
+        if (!calibratedGeometry) canvas.clipRect(0, 0, clearWidth, getHeight());
 
         paint.setColor(0x3A8290A8);
         canvas.drawOval(batteryBounds, paint);
         float battery = style.batterySweep(level);
         paint.setColor(style.batteryColor(level));
         if (battery == 360) canvas.drawOval(batteryBounds, paint);
-        else if (battery > 0) canvas.drawArc(batteryBounds, -90, battery, false, paint);
+        else if (battery > 0) canvas.drawArc(batteryBounds, -90 + angleOffset, battery, false, paint);
 
         float slot = RearCameraRingStyle.SLOT_SWEEP;
         paint.setColor(style.temperatureCool);
         paint.setAlpha(66);
-        canvas.drawArc(lowerBounds, TEMPERATURE_START, slot, false, paint);
+        canvas.drawArc(lowerBounds, TEMPERATURE_START + angleOffset, slot, false, paint);
         if (heatSweep > 0) {
             paint.setColor(style.temperatureColor(temperature, temperatureThreshold));
-            canvas.drawArc(lowerBounds, TEMPERATURE_START, heatSweep, false, paint);
+            canvas.drawArc(lowerBounds, TEMPERATURE_START + angleOffset, heatSweep, false, paint);
         }
 
         paint.setColor(style.powerColor);
         paint.setAlpha(70);
-        canvas.drawArc(lowerBounds, POWER_START, slot, false, paint);
+        canvas.drawArc(lowerBounds, RearCameraRingStyle.powerStartAngle(slot) + angleOffset, slot, false, paint);
         float power = style.powerSweep(watts);
         if (power > 0) {
             paint.setColor(style.powerColor);
-            canvas.drawArc(lowerBounds, POWER_START, power, false, paint);
+            canvas.drawArc(lowerBounds, RearCameraRingStyle.powerStartAngle(power) + angleOffset, power, false, paint);
         }
         canvas.restoreToCount(clip);
     }
 
-    private void updateGeometry(int clearWidth) {
+    private void updateGeometry(int clearWidth, Display display, int rotation) {
         geometryDirty = false;
+        geometryRotation = rotation;
+        angleOffset = 0;
+        calibratedGeometry = setCalibratedCameraBounds(display, rotation);
+        if (calibratedGeometry) return;
         float scaleX = clearWidth / ESTIMATED_CLEAR_WIDTH;
         float scaleY = getHeight() / ESTIMATED_HEIGHT;
         float scale = Math.min(scaleX, scaleY);
@@ -156,6 +164,32 @@ public final class RearCameraRingsView extends View {
             circle(batteryBounds, 144 * scaleX, 143 * scaleY, radius);
             circle(lowerBounds, 144 * scaleX, 408 * scaleY, radius);
         }
+    }
+
+    @SuppressWarnings("deprecation") // The calibration uses the complete logical display in pixels.
+    private boolean setCalibratedCameraBounds(Display display, int rotation) {
+        if (display == null || !RearCameraRingGeometry.isXiaomi17Pro(Build.MODEL)) return false;
+        Point size = new Point();
+        display.getRealSize(size);
+        if (size.x <= 0 || size.y <= 0) return false;
+
+        DisplayCutout cutout = Build.VERSION.SDK_INT >= 29 ? display.getCutout() : null;
+        int turns = RearCameraRingGeometry.clockwiseTurns(size.x, size.y,
+                cutout == null ? 0 : cutout.getSafeInsetLeft(), cutout == null ? 0 : cutout.getSafeInsetTop(),
+                cutout == null ? 0 : cutout.getSafeInsetRight(), cutout == null ? 0 : cutout.getSafeInsetBottom(),
+                rotation);
+        int[] origin = new int[2];
+        getLocationOnScreen(origin);
+        float[] upper = RearCameraRingGeometry.windowPoint(RearCameraRingGeometry.UPPER_X, RearCameraRingGeometry.UPPER_Y,
+                turns, size.x, size.y, origin[0], origin[1]);
+        float[] lower = RearCameraRingGeometry.windowPoint(RearCameraRingGeometry.LOWER_X, RearCameraRingGeometry.LOWER_Y,
+                turns, size.x, size.y, origin[0], origin[1]);
+        float scale = RearCameraRingGeometry.scale(turns, size.x, size.y);
+        circle(batteryBounds, upper[0], upper[1], RearCameraRingGeometry.UPPER_RING_RADIUS * scale);
+        circle(lowerBounds, lower[0], lower[1], RearCameraRingGeometry.LOWER_RING_RADIUS * scale);
+        paint.setStrokeWidth(RearCameraRingGeometry.STROKE_WIDTH * scale);
+        angleOffset = 90 * turns;
+        return true;
     }
 
     @SuppressWarnings("deprecation") // The cutout is in display coordinates, which can exceed the window's bounds.

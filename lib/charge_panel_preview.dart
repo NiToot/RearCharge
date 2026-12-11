@@ -110,7 +110,12 @@ class _PanelPainter extends CustomPainter {
     final cameras = effects['cameraRingsEnabled'] == true;
     canvas.drawColor(background, BlendMode.src);
     if (water) {
-      drawChargeWaterPreview(canvas, size, background);
+      drawChargeWaterPreview(
+        canvas,
+        size,
+        background,
+        effects['waterLevelColor'],
+      );
     } else if (!cameras) {
       canvas.drawRect(
         Rect.fromLTWH(0, 0, size.width * .3, size.height),

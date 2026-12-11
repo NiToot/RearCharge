@@ -11,9 +11,50 @@ void drawChargeCameraRingsPreview(
   required bool temperatureAlert,
   required double multiplier,
 }) {
-  final clearWidth = size.width * .30;
-  final scaleX = clearWidth / (904 * .30);
-  final scaleY = size.height / 572;
+  final geometry = switch (settings['cameraRingGeometry']) {
+    {
+      'width': final int width,
+      'height': final int height,
+      'upperX': final int upperX,
+      'upperY': final int upperY,
+      'lowerX': final int lowerX,
+      'lowerY': final int lowerY,
+      'upperLensRadius': final int upperLensRadius,
+      'lowerLensRadius': final int lowerLensRadius,
+      'upperRingRadius': final int upperRingRadius,
+      'lowerRingRadius': final int lowerRingRadius,
+      'strokeWidth': final int strokeWidth,
+    }
+        when width > 0 && height > 0 =>
+      (
+        width: width,
+        height: height,
+        upperX: upperX,
+        upperY: upperY,
+        lowerX: lowerX,
+        lowerY: lowerY,
+        upperLensRadius: upperLensRadius,
+        lowerLensRadius: lowerLensRadius,
+        upperRingRadius: upperRingRadius,
+        lowerRingRadius: lowerRingRadius,
+        strokeWidth: strokeWidth,
+      ),
+    _ => (
+      width: 904,
+      height: 572,
+      upperX: 144,
+      upperY: 143,
+      lowerX: 144,
+      lowerY: 408,
+      upperLensRadius: 88,
+      lowerLensRadius: 88,
+      upperRingRadius: 116,
+      lowerRingRadius: 116,
+      strokeWidth: 8,
+    ),
+  };
+  final scaleX = size.width / geometry.width;
+  final scaleY = size.height / geometry.height;
   final scale = math.min(scaleX, scaleY);
   if (scale <= 0) return;
 
@@ -26,25 +67,34 @@ void drawChargeCameraRingsPreview(
     return Color(0xFF000000 | int.parse(hex.substring(1), radix: 16));
   }
 
-  final upperCenter = Offset(144 * scaleX, 143 * scaleY);
-  final lowerCenter = Offset(144 * scaleX, 408 * scaleY);
-  final radius = 116 * scale;
-  final upperRing = Rect.fromCircle(center: upperCenter, radius: radius);
-  final lowerRing = Rect.fromCircle(center: lowerCenter, radius: radius);
+  final upperCenter = Offset(
+    geometry.upperX * scaleX,
+    geometry.upperY * scaleY,
+  );
+  final lowerCenter = Offset(
+    geometry.lowerX * scaleX,
+    geometry.lowerY * scaleY,
+  );
+  final upperRing = Rect.fromCircle(
+    center: upperCenter,
+    radius: geometry.upperRingRadius * scale,
+  );
+  final lowerRing = Rect.fromCircle(
+    center: lowerCenter,
+    radius: geometry.lowerRingRadius * scale,
+  );
   final stroke = Paint()
     ..style = PaintingStyle.stroke
     ..strokeCap = StrokeCap.round
-    ..strokeWidth = 8 * scale;
+    ..strokeWidth = geometry.strokeWidth * scale;
   final lens = Paint()..color = const Color(0xFF101219);
   const slotGap = 5 * math.pi / 180;
   const slotSweep = math.pi - 2 * slotGap;
   const temperatureStart = math.pi / 2 + slotGap;
-  const powerStart = -math.pi / 2 + slotGap;
+  const powerEnd = math.pi / 2 - slotGap;
 
-  canvas.save();
-  canvas.clipRect(Rect.fromLTWH(0, 0, clearWidth, size.height));
-  canvas.drawCircle(upperCenter, 88 * scale, lens);
-  canvas.drawCircle(lowerCenter, 88 * scale, lens);
+  canvas.drawCircle(upperCenter, geometry.upperLensRadius * scale, lens);
+  canvas.drawCircle(lowerCenter, geometry.lowerLensRadius * scale, lens);
   canvas.drawOval(upperRing, stroke..color = const Color(0x3A8290A8));
   canvas.drawArc(
     upperRing,
@@ -95,11 +145,16 @@ void drawChargeCameraRingsPreview(
   final sweep = slotSweep * (31.3 * factor / 100).clamp(0.0, 1.0);
   canvas.drawArc(
     lowerRing,
-    powerStart,
+    powerEnd - slotSweep,
     slotSweep,
     false,
     stroke..color = power.withValues(alpha: 70 / 255),
   );
-  canvas.drawArc(lowerRing, powerStart, sweep, false, stroke..color = power);
-  canvas.restore();
+  canvas.drawArc(
+    lowerRing,
+    powerEnd - sweep,
+    sweep,
+    false,
+    stroke..color = power,
+  );
 }

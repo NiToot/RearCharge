@@ -16,7 +16,10 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final key = GlobalKey();
 
-    Future<ByteData> render(Map<String, Object> effects) async {
+    Future<ByteData> render(
+      Map<String, Object> effects, {
+      String background = '#0A0B10',
+    }) async {
       await tester.pumpWidget(
         Directionality(
           textDirection: TextDirection.ltr,
@@ -24,7 +27,10 @@ void main() {
             key: key,
             child: ChargePanelPreview(
               layout: 'trend',
-              profile: ChargePanelConfig.defaults('trend'),
+              profile: {
+                ...ChargePanelConfig.defaults('trend'),
+                'background': background,
+              },
               effects: effects,
               text: (key) => ChargeLayoutStrings.en[key] ?? key,
             ),
@@ -47,6 +53,8 @@ void main() {
     final baseline = await render({});
     final cameras = await render({'cameraRingsEnabled': true});
     expect(pixel(cameras, 260, 143), isNot(pixel(baseline, 260, 143)));
+    expect(pixel(cameras, 202, 508), 0xBD93F9FF);
+    expect(pixel(cameras, 202, 308), isNot(0xBD93F9FF));
     for (var y = 0; y < 572; y++) {
       for (var x = 273; x < 904; x++) {
         if (pixel(cameras, x, y) != pixel(baseline, x, y)) {
@@ -62,6 +70,68 @@ void main() {
     expect(pixel(both, 260, 143), pixel(cameras, 260, 143));
     expect(pixel(both, 470, 560), isNot(pixel(baseline, 470, 560)));
     expect(pixel(both, 470, 22), pixel(baseline, 470, 22));
+
+    final customWater = await render({
+      'waterLevelEnabled': true,
+      'waterLevelColor': '#FFFFFF',
+    });
+    expect(pixel(customWater, 470, 22), pixel(baseline, 470, 22));
+    final submerged = Color((pixel(customWater, 470, 560) >> 8) | 0xFF000000);
+    expect(submerged.computeLuminance(), lessThanOrEqualTo(.18));
+    expect(submerged.r, closeTo(submerged.g, .01));
+    expect(pixel(customWater, 470, 560), isNot(pixel(both, 470, 560)));
+    final disabledWater = await render({'waterLevelColor': '#FFFFFF'});
+    expect(pixel(disabledWater, 470, 560), pixel(baseline, 470, 560));
+
+    final nearThreshold = await render({
+      'waterLevelEnabled': true,
+      'waterLevelColor': '#FFFFFF',
+    }, background: '#757575');
+    final thresholdTint = Color(
+      (pixel(nearThreshold, 470, 560) >> 8) | 0xFF000000,
+    );
+    const grayBackground = Color(0xFF757575);
+    expect(thresholdTint, isNot(grayBackground));
+    final contrastRetained =
+        (grayBackground.computeLuminance() + .05) /
+        (thresholdTint.computeLuminance() + .05);
+    expect(contrastRetained, greaterThanOrEqualTo(.9));
+
+    final roundedTint = await render({
+      'waterLevelEnabled': true,
+      'waterLevelColor': '#B5B5B5',
+    }, background: '#000000');
+    expect(pixel(roundedTint, 470, 560), 0x3B3B3BFF);
+
+    final calibrated = await render({
+      'cameraRingsEnabled': true,
+      'cameraRingGeometry': {
+        'width': 904,
+        'height': 572,
+        'upperX': 150,
+        'upperY': 144,
+        'lowerX': 147,
+        'lowerY': 425,
+        'upperLensRadius': 134,
+        'lowerLensRadius': 133,
+        'upperRingRadius': 138,
+        'lowerRingRadius': 136,
+        'strokeWidth': 5,
+      },
+    });
+    expect(pixel(calibrated, 288, 144), 0xFFBD57FF);
+    expect(pixel(calibrated, 280, 144), 0x101219FF);
+    expect(pixel(calibrated, 11, 425), isNot(pixel(baseline, 11, 425)));
+    expect(pixel(calibrated, 17, 425), 0x101219FF);
+    expect(pixel(calibrated, 215, 543), 0xBD93F9FF);
+    expect(pixel(calibrated, 215, 307), isNot(0xBD93F9FF));
+    for (var y = 0; y < 572; y++) {
+      for (var x = 296; x < 904; x++) {
+        if (pixel(calibrated, x, y) != pixel(baseline, x, y)) {
+          fail('The calibrated camera rings changed the content at ($x, $y).');
+        }
+      }
+    }
   });
 
   testWidgets(

@@ -30,23 +30,23 @@ public final class LiquidRegressionTest {
         throw new AssertionError("Missing water surface at x=" + x);
     }
     private static void rearChargeIdleRipple() {
-        LiquidSurface surface = new LiquidSurface(5, 4.5f);
+        LiquidSurface surface = LiquidSurface.rearCharge();
         surface.resize(904, 572);
         surface.setFill(.50f);
-        check(Math.abs(uprightHeight(surface, 113) - 291) < .03f
-                        && Math.abs(uprightHeight(surface, 339) - 281) < .03f,
-                "Charging water rests within five design pixels of the fill line");
+        check(Math.abs(uprightHeight(surface, 113) - 293) < .03f
+                        && Math.abs(uprightHeight(surface, 339) - 279) < .03f,
+                "Charging water rests within seven design pixels of the fill line");
         run(surface, 135);
-        check(Math.abs(uprightHeight(surface, 113) - 281) < .03f
-                        && Math.abs(uprightHeight(surface, 339) - 291) < .03f,
+        check(Math.abs(uprightHeight(surface, 113) - 279) < .03f
+                        && Math.abs(uprightHeight(surface, 339) - 293) < .03f,
                 "The charging ripple reverses after half its 4.5-second cycle");
         run(surface, 135);
-        check(Math.abs(uprightHeight(surface, 113) - 291) < .03f && bounded(surface, 904, 572, .50f),
+        check(Math.abs(uprightHeight(surface, 113) - 293) < .03f && bounded(surface, 904, 572, .50f),
                 "A whole ripple cycle returns to the same crest and fill area");
     }
     private static void rearChargeGyroAssist() {
-        LiquidSurface assisted = new LiquidSurface(5, 4.5f);
-        LiquidSurface unassisted = new LiquidSurface(5, 4.5f);
+        LiquidSurface assisted = LiquidSurface.rearCharge();
+        LiquidSurface unassisted = LiquidSurface.rearCharge();
         for (LiquidSurface surface : new LiquidSurface[]{assisted, unassisted}) {
             surface.resize(904, 572);
             surface.setFill(.5f);

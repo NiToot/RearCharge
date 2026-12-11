@@ -112,6 +112,20 @@ public final class RearChargeRegressionTest {
                 && Boolean.TRUE.equals(saved.get("cameraRingsCustomPalette")), "both independent effects survive a settings round trip");
         check("#123ABC".equals(saved.get("cameraRingBatteryLow")) && "#FF784B".equals(saved.get("cameraRingTempHot"))
                 && "#102030".equals(saved.get("trend.background")), "ring colors preserve the underlying layout and palette");
+        check("".equals(saved.get("waterLevelColor")), "existing water settings keep the automatic color");
+        custom.put("waterLevelColor", "#645aff");
+        custom.put("waterLevelEnabled", false);
+        saved = RearChargeSettings.fromStored(RearChargeSettings.validate(custom));
+        check("#645AFF".equals(saved.get("waterLevelColor")) && Boolean.FALSE.equals(saved.get("waterLevelEnabled")),
+                "turning off water retains the normalized color");
+        custom.put("waterLevelColor", "");
+        check("".equals(RearChargeSettings.validate(custom).get("waterLevelColor")), "resetting water selects automatic color");
+        custom.put("waterLevelColor", "#AB9");
+        rejects(custom, "invalid custom water colors cannot be saved");
+        check("".equals(RearChargeSettings.fromStored(Map.of("waterLevelColor", "#AB9")).get("waterLevelColor")),
+                "malformed saved water colors fall back to automatic color");
+        custom.remove("waterLevelColor");
+        check(!RearChargeSettings.validate(custom).containsKey("waterLevelColor"), "old save payloads preserve the saved water color");
         custom.put("cameraRingPower", "#00AAFF");
         rejects(custom, "the power half stays in an allowed purple shade");
         custom.put("cameraRingPower", "#BD93F9");

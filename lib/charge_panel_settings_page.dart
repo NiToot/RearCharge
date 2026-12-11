@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'charge_panel_config.dart';
 import 'charge_panel_preview.dart';
+import 'charge_water_effect_preview.dart';
 import 'l10n/app_localizations.dart';
 
 class ChargePanelSettingsPage extends StatefulWidget {
@@ -19,6 +20,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
     for (final key in ChargePanelConfig.colors) key: TextEditingController(),
   };
   ChargePanelConfig? _config;
+  Object? _cameraRingGeometry;
   bool _failed = false;
   bool _saving = false;
   String? _message;
@@ -56,6 +58,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
       if (!mounted) return;
       setState(() {
         _config = ChargePanelConfig.fromMap(data);
+        _cameraRingGeometry = data['cameraRingGeometry'];
         _multiplier.text = _config!.powerMultiplier;
         _failed = false;
         _syncFields();
@@ -134,16 +137,35 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
     });
   }
 
-  Future<String?> _showRgbPicker(String title, String hex) {
-    final number = int.parse(hex.substring(1), radix: 16);
-    final channels = [(number >> 16) & 255, (number >> 8) & 255, number & 255];
+  Future<String?> _showRgbPicker(
+    String title,
+    String hex, {
+    List<String> presets = const [],
+  }) {
+    final channels = List<int>.filled(3, 0);
+    final hexField = GlobalKey<FormFieldState<String>>();
+    var validHex = true;
+    void setChannels(String value) {
+      final number = int.parse(value.substring(1), radix: 16);
+      channels[0] = (number >> 16) & 255;
+      channels[1] = (number >> 8) & 255;
+      channels[2] = number & 255;
+    }
+
+    setChannels(hex);
     String selected() =>
         '#${channels.map((v) => v.toRadixString(16).padLeft(2, '0')).join().toUpperCase()}';
+    void syncHexField() {
+      validHex = true;
+      hexField.currentState?.didChange(selected());
+    }
+
     return showDialog<String>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
           title: Text(title),
+          scrollable: presets.isNotEmpty,
           content: SizedBox(
             width: 300,
             child: Column(
@@ -157,7 +179,44 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                Text(selected()),
+                if (presets.isEmpty)
+                  Text(selected())
+                else ...[
+                  Wrap(
+                    children: [
+                      for (final preset in presets)
+                        IconButton(
+                          key: ValueKey('water-color-$preset'),
+                          tooltip: preset,
+                          icon: _colorSwatch(preset),
+                          onPressed: () => update(() {
+                            setChannels(preset);
+                            syncHexField();
+                          }),
+                        ),
+                    ],
+                  ),
+                  KeyedSubtree(
+                    key: const ValueKey('water-color-hex'),
+                    child: TextFormField(
+                      key: hexField,
+                      initialValue: selected(),
+                      autocorrect: false,
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: InputDecoration(
+                        labelText: '#RRGGBB',
+                        errorText: validHex
+                            ? null
+                            : t('charge_panel_hex_error'),
+                      ),
+                      onChanged: (value) => update(() {
+                        final trimmed = value.trim();
+                        validHex = ChargePanelConfig.rgb.hasMatch(trimmed);
+                        if (validHex) setChannels(trimmed);
+                      }),
+                    ),
+                  ),
+                ],
                 for (var i = 0; i < 3; i++)
                   Row(
                     children: [
@@ -170,8 +229,10 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                           max: 255,
                           divisions: 255,
                           label: channels[i].toString(),
-                          onChanged: (v) =>
-                              update(() => channels[i] = v.round()),
+                          onChanged: (v) => update(() {
+                            channels[i] = v.round();
+                            syncHexField();
+                          }),
                         ),
                       ),
                       SizedBox(width: 30, child: Text(channels[i].toString())),
@@ -187,7 +248,9 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
             ),
             FilledButton(
               key: const ValueKey('apply-rgb'),
-              onPressed: () => Navigator.pop(context, selected()),
+              onPressed: validHex
+                  ? () => Navigator.pop(context, selected())
+                  : null,
               child: Text(t('apply')),
             ),
           ],
@@ -264,7 +327,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
     onChanged: (v) => _edit(() => p[key] = v),
   );
 
-  Widget _ringSwatch(String hex) => CircleAvatar(
+  Widget _colorSwatch(String hex) => CircleAvatar(
     radius: 9,
     backgroundColor: Color(0xFF000000 | int.parse(hex.substring(1), radix: 16)),
   );
@@ -288,7 +351,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
               value: hex,
               child: Row(
                 children: [
-                  _ringSwatch(hex),
+                  _colorSwatch(hex),
                   const SizedBox(width: 10),
                   Text(hex),
                 ],
@@ -306,7 +369,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
       key: ValueKey('effect-color-$key'),
       contentPadding: EdgeInsets.zero,
       title: Text(label),
-      trailing: _ringSwatch(current),
+      trailing: _colorSwatch(current),
       enabled: !_saving,
       onTap: _saving
           ? null
@@ -315,6 +378,57 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
               if (mounted && choice != null) _edit(() => effects[key] = choice);
             },
     );
+  }
+
+  List<Widget> _waterPalette() {
+    final current = effects['waterLevelColor']! as String;
+    final label = t('panel_water_color');
+    return [
+      ListTile(
+        key: const ValueKey('effect-color-waterLevelColor'),
+        contentPadding: EdgeInsets.zero,
+        title: Text(label),
+        trailing: current.isEmpty
+            ? Text(t('panel_camera_palette_default'))
+            : _colorSwatch(current),
+        enabled: !_saving,
+        onTap: _saving
+            ? null
+            : () async {
+                final raw = (p['background']! as String).trim();
+                final background = ChargePanelConfig.rgb.hasMatch(raw)
+                    ? raw
+                    : ChargePanelConfig.defaults(_config!.layout)['background']!
+                          as String;
+                final auto = defaultWaterColor(
+                  Color(
+                    0xFF000000 | int.parse(background.substring(1), radix: 16),
+                  ),
+                );
+                final autoHex =
+                    '#${(auto.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
+                final choice = await _showRgbPicker(
+                  label,
+                  current.isEmpty ? autoHex : current,
+                  presets: const ['#29B6F6', '#26A69A', '#9575CD', '#FFB74D'],
+                );
+                if (mounted && choice != null) {
+                  _edit(() => effects['waterLevelColor'] = choice);
+                }
+              },
+      ),
+      if (current.isNotEmpty)
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            key: const ValueKey('reset-water-color'),
+            onPressed: _saving
+                ? null
+                : () => _edit(() => effects['waterLevelColor'] = ''),
+            child: Text(t('panel_water_color_reset')),
+          ),
+        ),
+    ];
   }
 
   Widget _cameraPalette() {
@@ -459,7 +573,11 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                   key: const ValueKey('panel-preview'),
                   child: ChargePanelPreview(
                     layout: _config!.layout,
-                    effects: effects,
+                    effects: {
+                      ...effects,
+                      if (_cameraRingGeometry != null)
+                        'cameraRingGeometry': _cameraRingGeometry!,
+                    },
                     profile: {
                       ...p,
                       'powerMultiplier': _config!.powerMultiplier,
@@ -479,7 +597,14 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 12),
-                for (final key in ['waterLevelEnabled', 'cameraRingsEnabled'])
+                Text(
+                  t('panel_effects'),
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                for (final key in [
+                  'waterLevelEnabled',
+                  'cameraRingsEnabled',
+                ]) ...[
                   SwitchListTile(
                     key: ValueKey('effect-$key'),
                     contentPadding: EdgeInsets.zero,
@@ -489,7 +614,12 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                         ? null
                         : (value) => _edit(() => effects[key] = value),
                   ),
-                if (effects['cameraRingsEnabled'] == true) _cameraPalette(),
+                  if (effects[key] == true)
+                    if (key == 'waterLevelEnabled')
+                      ..._waterPalette()
+                    else
+                      _cameraPalette(),
+                ],
                 _toggle('showPower'),
                 _toggle('showStatus'),
                 _toggle('showChart'),

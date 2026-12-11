@@ -66,6 +66,7 @@ class ChargePanelConfig {
   };
   static const effectDefaults = <String, Object>{
     'waterLevelEnabled': false,
+    'waterLevelColor': '',
     'cameraRingsEnabled': false,
     'cameraRingsCustomPalette': false,
     ...cameraColorDefaults,

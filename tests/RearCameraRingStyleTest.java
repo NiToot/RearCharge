@@ -20,6 +20,7 @@ public final class RearCameraRingStyleTest {
     }
 
     public static void main(String[] args) {
+        xiaomi17ProGeometry();
         RearCameraRingStyle plain = RearCameraRingStyle.from(Map.of());
         near(0, plain.batterySweep(-1), "missing level leaves the battery track dim");
         near(90, plain.batterySweep(25), "a quarter charge lights a quarter turn");
@@ -56,6 +57,9 @@ public final class RearCameraRingStyleTest {
         near(170, plain.powerSweep(800), "power does not extend beyond its slot");
         near(0, plain.powerSweep(-31.3), "discharge leaves only the power track");
         near(0, plain.powerSweep(Double.NaN), "unavailable instantaneous power leaves only the track");
+        near(85, RearCameraRingStyle.powerStartAngle(0), "power starts at the bottom of the right-hand slot");
+        near(31.79, RearCameraRingStyle.powerStartAngle(plain.powerSweep(31.3)), "partial power fills upward from the bottom");
+        near(-85, RearCameraRingStyle.powerStartAngle(plain.powerSweep(100)), "full power extends to the top gap");
 
         RearCameraRingStyle builtIn = RearCameraRingStyle.from(Map.of(
                 "cameraRingsCustomPalette", false, "cameraRingBatteryMid", "#32C5FF", "powerMultiplier", "2.0"));
@@ -69,5 +73,57 @@ public final class RearCameraRingStyleTest {
         color(0xFFFF784B, custom.temperatureColor(45, 45), "the custom warning shade takes effect");
         color(0xFFD8B4FE, custom.powerColor, "the custom power shade applies to the power slot");
         System.out.println("PASS: " + assertions + " camera ring style assertions");
+    }
+
+    private static void xiaomi17ProGeometry() {
+        near(1, RearCameraRingGeometry.isXiaomi17Pro("25098PN5AC") ? 1 : 0, "the measured product model is supported");
+        near(0, RearCameraRingGeometry.isXiaomi17Pro("Xiaomi 17 Pro Max") ? 1 : 0, "the Max uses different rear geometry");
+        Map<String, Integer> geometry = RearCameraRingGeometry.preview();
+        float upperRadius = geometry.get("upperRingRadius");
+        float lowerRadius = geometry.get("lowerRingRadius");
+        float halfStroke = geometry.get("strokeWidth") / 2f;
+        near(1, upperRadius - halfStroke > 134 ? 1 : 0, "the entire upper stroke clears the photographed 134 px boundary");
+        near(1, lowerRadius - halfStroke > 133 ? 1 : 0, "the entire lower stroke clears the photographed 133 px boundary");
+        near(134, geometry.get("upperLensRadius"), "preview shows the measured upper lens footprint");
+        near(133, geometry.get("lowerLensRadius"), "preview shows the measured lower lens footprint");
+        near(150, geometry.get("upperX"), "calibrated upper lens x");
+        near(144, geometry.get("upperY"), "calibrated upper lens y");
+        near(147, geometry.get("lowerX"), "calibrated lower lens x");
+        near(425, geometry.get("lowerY"), "calibrated lower lens y");
+        float upperOuter = upperRadius + halfStroke;
+        float lowerOuter = lowerRadius + halfStroke;
+        near(1, upperOuter < geometry.get("upperY") && lowerOuter + geometry.get("lowerY") < 572 ? 1 : 0,
+                "both outlines stay inside the rear display vertically");
+        float upperX = geometry.get("upperX"), lowerX = geometry.get("lowerX");
+        near(1, upperOuter < upperX && upperX + upperOuter < 296
+                        && lowerOuter < lowerX && lowerX + lowerOuter < 296 ? 1 : 0,
+                "both outlines stay in the camera column outside the original data area");
+        double gapAngle = Math.toRadians(RearCameraRingStyle.SLOT_GAP);
+        double cameraSpacing = geometry.get("lowerY") - geometry.get("upperY");
+        double offsetToNearestCap = Math.abs(Math.abs(upperX - lowerX) - lowerRadius * Math.sin(gapAngle));
+        double lowerCapDistance = Math.hypot(offsetToNearestCap, cameraSpacing - lowerRadius * Math.cos(gapAngle));
+        near(1, lowerCapDistance - halfStroke - upperOuter > .75 ? 1 : 0,
+                "the complete battery ring clears both rounded ends of the lower ring");
+
+        float[] upper = RearCameraRingGeometry.windowPoint(150, 144, 0, 904, 572, 9, 6);
+        near(141, upper[0], "subtract the rear window x origin");
+        near(138, upper[1], "subtract the rear window y origin");
+        upper = RearCameraRingGeometry.windowPoint(150, 144, 0, 452, 286, 0, 0);
+        near(75, upper[0], "scale the lens center with the real display width");
+        near(72, upper[1], "scale the lens center with the real display height");
+        near(.5, RearCameraRingGeometry.scale(0, 452, 286), "scale the ring with the same viewport");
+
+        int turns = RearCameraRingGeometry.clockwiseTurns(572, 904, 0, 296, 0, 0, 1);
+        float[] lower = RearCameraRingGeometry.windowPoint(lowerX, geometry.get("lowerY"), turns, 572, 904, 0, 0);
+        near(147, lower[0], "top edge profile follows the rotated lens x");
+        near(147, lower[1], "top edge profile follows the rotated lens y");
+        turns = RearCameraRingGeometry.clockwiseTurns(904, 572, 0, 0, 296, 0, 2);
+        lower = RearCameraRingGeometry.windowPoint(lowerX, geometry.get("lowerY"), turns, 904, 572, 0, 0);
+        near(757, lower[0], "right edge profile follows the rotated lens x");
+        near(147, lower[1], "right edge profile follows the rotated lens y");
+        turns = RearCameraRingGeometry.clockwiseTurns(572, 904, 0, 0, 0, 296, 3);
+        lower = RearCameraRingGeometry.windowPoint(lowerX, geometry.get("lowerY"), turns, 572, 904, 0, 0);
+        near(425, lower[0], "bottom edge profile follows the rotated lens x");
+        near(757, lower[1], "bottom edge profile follows the rotated lens y");
     }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'charge_panel_settings_page.dart';
+import 'charge_support_sheet.dart';
 import 'temperature_settings_page.dart';
 import 'l10n/app_localizations.dart';
 
@@ -352,6 +353,45 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
           ],
         ),
       );
+  Future<void> _showAbout() async {
+    while (true) {
+      if (!mounted) return;
+      final support = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AboutDialog(
+          applicationName: tr('背屏充电', 'Rear Charge'),
+          applicationVersion: '1.3.7',
+          applicationIcon: Image.asset(
+            'assets/rear_charge_icon.png',
+            width: 64,
+            height: 64,
+          ),
+          children: [
+            Text(
+              tr(
+                '背屏充电与电池监测。基于 MRSS V3.3.2 的背屏控制能力改造；上游作者 AntiOblivionis，保留 GPL-3.0 许可。',
+                'Rear display charging and battery monitoring. Derived from MRSS V3.3.2 by AntiOblivionis, under GPL-3.0.',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextButton.icon(
+              key: const ValueKey('open-rear-support'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              icon: const Icon(Icons.favorite_border),
+              label: Text(
+                AppLocalizations.of(dialogContext).translate('support_title'),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || support != true) return;
+
+      final backToAbout = await showChargeSupportSheet(context);
+      if (backToAbout != true) return;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final level = _data['level'];
@@ -400,24 +440,7 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
                     ),
                     IconButton(
                       tooltip: tr('关于', 'About'),
-                      onPressed: () => showAboutDialog(
-                        context: context,
-                        applicationName: tr('背屏充电', 'Rear Charge'),
-                        applicationVersion: '1.3.6',
-                        applicationIcon: Image.asset(
-                          'assets/rear_charge_icon.png',
-                          width: 64,
-                          height: 64,
-                        ),
-                        children: [
-                          Text(
-                            tr(
-                              '背屏充电与电池监测。基于 MRSS V3.3.2 的背屏控制能力改造；上游作者 AntiOblivionis，保留 GPL-3.0 许可。',
-                              'Rear display charging and battery monitoring. Derived from MRSS V3.3.2 by AntiOblivionis, under GPL-3.0.',
-                            ),
-                          ),
-                        ],
-                      ),
+                      onPressed: _showAbout,
                       icon: const Icon(Icons.info_outline, color: _muted),
                     ),
                   ],

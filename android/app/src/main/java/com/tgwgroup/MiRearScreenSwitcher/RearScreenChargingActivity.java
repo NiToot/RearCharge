@@ -208,7 +208,8 @@ public class RearScreenChargingActivity extends Activity {
         int background = Color.parseColor((String) profile.get("background"));
         findViewById(R.id.charging_container).setBackgroundColor(background);
         panelView.setProfile(profile);
-        waterView.setEffect(Boolean.TRUE.equals(settings.get(RearChargeSettings.WATER_LEVEL_ENABLED)), background);
+        waterView.setEffect(Boolean.TRUE.equals(settings.get(RearChargeSettings.WATER_LEVEL_ENABLED)), background,
+                (String) settings.get(RearChargeSettings.WATER_LEVEL_COLOR));
         cameraRingsView.setEffect(Boolean.TRUE.equals(settings.get(RearChargeSettings.CAMERA_RINGS_ENABLED)), settings);
     }
 

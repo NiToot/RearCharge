@@ -31,17 +31,19 @@ Color _waterColor(Color background, Object? customHex) {
   return tint;
 }
 
-/// Paints the charging preview's static 50% water level over the background.
+/// Paints the sample charge level over the background.
 void drawChargeWaterPreview(
   Canvas canvas,
   Size size,
   Color background,
-  Object? customHex,
-) {
+  Object? customHex, {
+  double fraction = .5,
+}) {
   if (size.isEmpty) return;
-  final level = size.height / 2;
-  final amplitude =
-      7 * math.min(size.longestSide / 904, size.shortestSide / 572);
+  final level = size.height * (1 - fraction);
+  final amplitude = fraction == 1
+      ? 0.0
+      : 7 * math.min(size.longestSide / 904, size.shortestSide / 572);
   final path = Path()..moveTo(0, level);
   for (var i = 1; i <= 64; i++) {
     final fraction = i / 64;

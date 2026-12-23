@@ -1,11 +1,9 @@
 package com.tgwgroup.MiRearScreenSwitcher;
 
-import android.content.ComponentName;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.ServiceConnection;
 import android.hardware.display.DisplayManager;
 import android.os.Binder;
 import android.os.Handler;
@@ -34,7 +32,7 @@ final class RearWakeController implements DisplayManager.DisplayListener {
     private final Handler worker;
     private final Map<Object, Lease> owners = new IdentityHashMap<>();
     private final IBinder wakeLockOwner = new Binder();
-    private ITaskService service;
+    private RearControlConnection service;
     private boolean active, wakeLockHeld, receiverRegistered;
     private long nextWake;
     private long nextLockAttempt;
@@ -48,19 +46,22 @@ final class RearWakeController implements DisplayManager.DisplayListener {
             worker.postDelayed(RearWakeController.this::check, 250);
         }
     };
-    private final ServiceConnection connection = new ServiceConnection() {
-        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
-            worker.post(() -> {
-                service = ITaskService.Stub.asInterface(binder);
-                wakeLockHeld = false;
-                nextLockAttempt = 0;
-                check();
-            });
-        }
-        @Override public void onServiceDisconnected(ComponentName name) {
-            worker.post(() -> { service = null; wakeLockHeld = false; nextLockAttempt = 0; });
-        }
-    };
+    private final RearControlClient.Listener connection = this::onControlChanged;
+
+    private void onControlChanged(RearControlConnection current) {
+        worker.post(() -> {
+            if (!active || current == service) return;
+            if (wakeLockHeld && service != null) {
+                try { service.keepAwake(wakeLockOwner, false); }
+                catch (Exception e) { Log.d("RearWakeController", "Previous control already closed"); }
+            }
+            service = current;
+            wakeLockHeld = false;
+            nextLockAttempt = nextWake = 0;
+            failures = 0;
+            check();
+        });
+    }
 
     private RearWakeController(Context context) {
         appContext = context.getApplicationContext();
@@ -102,7 +103,7 @@ final class RearWakeController implements DisplayManager.DisplayListener {
                 } catch (RuntimeException e) {
                     Log.w("RearWakeController", "Sleep broadcast registration unavailable", e);
                 }
-                TaskServiceClient.bind(null, controller.connection);
+                RearControlClient.bind(controller.appContext, controller.connection);
             }
             controller.check();
         });
@@ -125,7 +126,7 @@ final class RearWakeController implements DisplayManager.DisplayListener {
         long now = SystemClock.elapsedRealtime();
         if (service != null && wakeLockHeld && !wantBright) {
             try {
-                if (!service.setRearScreenWakeLock(wakeLockOwner, false)) {
+                if (!service.keepAwake(wakeLockOwner, false)) {
                     worker.postDelayed(reconcile, 1000);
                     return;
                 }
@@ -145,28 +146,30 @@ final class RearWakeController implements DisplayManager.DisplayListener {
                     appContext.unregisterReceiver(sleepReceiver);
                     receiverRegistered = false;
                 }
-                TaskServiceClient.unbind(null, connection, false);
+                RearControlClient.unbind(connection);
                 service = null;
             }
             return;
         }
-        if (service != null && wantBright && !wakeLockHeld && now >= nextLockAttempt) {
+        if (service != null && wantBright && (!wakeLockHeld || service.needsLeaseRenewal())
+                && now >= nextLockAttempt) {
+            boolean renewing = wakeLockHeld;
             try {
-                wakeLockHeld = service.setRearScreenWakeLock(wakeLockOwner, true);
-                if (wakeLockHeld) {
+                wakeLockHeld = service.keepAwake(wakeLockOwner, true);
+                if (wakeLockHeld && !renewing) {
                     // A bright lock prevents timeout but does not wake a sleeping display.
-                    service.wakeDisplay(1);
+                    service.wake();
                     nextWake = SystemClock.elapsedRealtime() + 1000;
-                } else Log.w("RearWakeController", "Rear-only screen wake lock unavailable");
+                } else if (!wakeLockHeld) Log.w("RearWakeController", "Rear-only screen wake lock unavailable");
             } catch (Exception e) {
                 Log.w("RearWakeController", "Rear-only screen wake lock request failed", e);
             }
-            nextLockAttempt = SystemClock.elapsedRealtime() + 15000;
+            nextLockAttempt = SystemClock.elapsedRealtime() + (wakeLockHeld ? 30000 : 15000);
         }
         Display rear = displays.getDisplay(1);
         int interactive = -1;
         if (wantBright && wakeLockHeld && service != null) {
-            try { interactive = service.getRearInteractiveState(); }
+            try { interactive = service.interactive(); }
             catch (Exception e) { Log.w("RearWakeController", "Rear power state query failed", e); }
         }
         boolean rearAsleep = interactive == 0
@@ -174,7 +177,7 @@ final class RearWakeController implements DisplayManager.DisplayListener {
         now = SystemClock.elapsedRealtime();
         if (rearAsleep && service != null && now >= nextWake) {
             try {
-                boolean accepted = service.wakeDisplay(1);
+                boolean accepted = service.wake();
                 failures = accepted ? 0 : Math.min(failures + 1, 5);
             } catch (Exception e) {
                 failures = Math.min(failures + 1, 5);

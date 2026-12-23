@@ -4,16 +4,52 @@ import java.util.concurrent.TimeUnit;
 
 final class RearChargeDisplayControls {
     static final String COVER_ENABLED_KEY = "rear_cover_pause_enabled";
-    enum Pause { NONE, COVERED, TIMED_OUT }
+    enum Pause { NONE, COVERED, TIMED_OUT, DISMISSED }
     private enum Resume { IDLE, PENDING, DISMISSED }
 
     private volatile long deadline;
     private volatile boolean coverEnabled;
     private volatile boolean covered;
-    private Resume resume = Resume.IDLE;
+    private volatile Resume resume = Resume.IDLE;
+    private boolean entrancePending;
+    private volatile boolean manualPreview;
+
+    // An explicit Apply may reopen a dismissed brief page, but never extends a timer
+    // or changes the automatic-display preference for the next connection.
+    boolean applyAlignment(boolean connected, boolean automatic, long now) {
+        if (!connected || remainingMs(now) == 0) return false;
+        allowRetry();
+        takeEntrance();
+        manualPreview = !automatic;
+        return true;
+    }
+
+    boolean isManualPreview() { return manualPreview; }
+    void finishManualPreview() { manualPreview = false; }
+
+    // A reconnecting task or a lock-screen recovery may have a new activity/session
+    // without a new cable connection. Only an actual plug arms the entrance.
+    void beginConnection(boolean interruptedExit) {
+        entrancePending = !interruptedExit;
+        finishResume();
+    }
+
+    boolean takeEntrance() {
+        boolean play = entrancePending;
+        entrancePending = false;
+        return play;
+    }
+
+    // A deliberate dismissal may animate, even though pauseAt reports DISMISSED.
+    boolean canAnimateExit(long now) {
+        return !(coverEnabled && covered) && remainingMs(now) != 0;
+    }
 
     void setCoverEnabled(boolean enabled) { coverEnabled = enabled; }
-    void setCovered(boolean value) { covered = value; }
+    void setCovered(boolean value) {
+        covered = value;
+        if (coverEnabled && value) entrancePending = false;
+    }
     boolean hasPendingResume() { return resume == Resume.PENDING; }
     void requestResume() { resume = Resume.PENDING; }
     void finishResume() { resume = Resume.IDLE; }
@@ -27,7 +63,8 @@ final class RearChargeDisplayControls {
         return deadline;
     }
 
-    void restoreCountdown(long savedDeadline) { deadline = savedDeadline; }
+    // Zero is "off". A positive past deadline must stay expired on recovery.
+    void restoreCountdown(long end) { deadline = end; }
     void clearCountdown() { deadline = 0; }
 
     long remainingMs(long now) {
@@ -37,6 +74,13 @@ final class RearChargeDisplayControls {
 
     Pause pauseAt(long now) {
         if (remainingMs(now) == 0) return Pause.TIMED_OUT;
+        if (resume == Resume.DISMISSED) return Pause.DISMISSED;
         return coverEnabled && covered ? Pause.COVERED : Pause.NONE;
+    }
+
+    boolean needsCoverWakeLock(boolean wakeUpSensor, boolean waitingForReading, long now) {
+        if (wakeUpSensor || !coverEnabled || !hasPendingResume()) return false;
+        Pause pause = pauseAt(now);
+        return pause == Pause.COVERED || (waitingForReading && pause == Pause.NONE);
     }
 }

@@ -14,6 +14,13 @@ public final class RearChargeTaskTest {
         snapshot.tasks.removeIf(t -> t.id == 20);
         if (snapshot.reusableRearTask("sample.app/.Charge") != null)
             throw new AssertionError("missing rear task is not recoverable by moving the main task");
-        System.out.println("PASS: 3 rear task identity assertions");
+        if (TaskSnapshot.canShowRearCharging("sample.app", "other.app:21")
+                || TaskSnapshot.canShowRearCharging("sample.app", "sample.app.other:21"))
+            throw new AssertionError("initial charging must leave unrelated rear apps in front");
+        if (!TaskSnapshot.canShowRearCharging("sample.app", "com.xiaomi.subscreencenter:7")
+                || !TaskSnapshot.canShowRearCharging("sample.app", "sample.app:8")
+                || !TaskSnapshot.canShowRearCharging("sample.app", null))
+            throw new AssertionError("charging can use an idle rear screen or resume its own task");
+        System.out.println("PASS: 5 rear task identity and foreground assertions");
     }
 }

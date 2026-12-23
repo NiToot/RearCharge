@@ -21,6 +21,7 @@ public final class RearCameraRingStyleTest {
 
     public static void main(String[] args) {
         xiaomi17ProGeometry();
+        manualAlignment();
         RearCameraRingStyle plain = RearCameraRingStyle.from(Map.of());
         near(0, plain.batterySweep(-1), "missing level leaves the battery track dim");
         near(90, plain.batterySweep(25), "a quarter charge lights a quarter turn");
@@ -75,7 +76,51 @@ public final class RearCameraRingStyleTest {
         System.out.println("PASS: " + assertions + " camera ring style assertions");
     }
 
+    private static void manualAlignment() {
+        Map<String, Integer> base = RearCameraRingGeometry.defaults("Xiaomi 17 Pro Max", 976, 596);
+        near(156, base.get("upperX"), "Max upper x from the estimated profile");
+        near(443, base.get("lowerY"), "Max lower y from the estimated profile");
+        near(144, base.get("upperRingRadius"), "Max upper radius");
+        near(151, RearCameraRingGeometry.defaults("Xiaomi 18 Pro", 912, 596).get("upperX"), "18 Pro estimate");
+        near(142, RearCameraRingGeometry.defaults("Xiaomi 18 Pro Max", 976, 596).get("lowerRingRadius"), "18 Pro Max estimate");
+        near(150, RearCameraRingGeometry.defaults("25098PN5AC", 904, 572).get("upperX"), "measured center unchanged");
+        Map<String, Integer> edit = new java.util.HashMap<>(base);
+        edit.put("upperX", 151);
+        edit.put("lowerRingRadius", 149);
+        edit.put("lowerY", 447);
+        edit.put("upperLensX", 400);
+        Map<String, Integer> saved = RearCameraRingGeometry.validate(base, edit);
+        near(156, saved.get("upperLensX"), "alignment cannot move the physical camera");
+        near(151, saved.get("upperX"), "upper x is editable");
+        near(447, saved.get("lowerY"), "lower y is editable");
+        near(149, saved.get("lowerRingRadius"), "lower radius is independent");
+        near(144, saved.get("upperRingRadius"), "upper radius is intact");
+        near(443, base.get("lowerY"), "editing does not mutate defaults");
+        for (String key : new String[]{"upperX", "height", "lowerRingRadius", "lowerY"}) {
+            Map<String, Integer> invalid = new java.util.HashMap<>(saved);
+            invalid.put(key, key.equals("lowerRingRadius") ? 0 : 5000);
+            try {
+                RearCameraRingGeometry.validate(base, invalid);
+                throw new AssertionError("Invalid " + key + " accepted");
+            } catch (IllegalArgumentException expected) { assertions++; }
+        }
+        for (int turns = 0; turns < 4; turns++) {
+            int w = turns % 2 == 0 ? 976 : 596;
+            int h = turns % 2 == 0 ? 596 : 976;
+            float[] point = RearCameraRingGeometry.rotate(151, 447, turns, w, h);
+            float[] panel = RearCameraRingGeometry.rotate(point[0], point[1], (4 - turns) % 4, 976, 596);
+            near(151, panel[0], "x survives rotation " + turns);
+            near(447, panel[1], "y survives rotation " + turns);
+        }
+    }
+
     private static void xiaomi17ProGeometry() {
+        near(976, RearCameraRingGeometry.drawingWidth(976, 293, true),
+                "a reported lens can draw past the cutout inset without clipping its stroke");
+        near(976, RearCameraRingGeometry.drawingWidth(976, 0, true),
+                "reported geometry does not require a left inset");
+        near(293, RearCameraRingGeometry.drawingWidth(976, 293, false),
+                "guessed lens positions stay inside the allotted camera area");
         near(1, RearCameraRingGeometry.isXiaomi17Pro("25098PN5AC") ? 1 : 0, "the measured product model is supported");
         near(0, RearCameraRingGeometry.isXiaomi17Pro("Xiaomi 17 Pro Max") ? 1 : 0, "the Max uses different rear geometry");
         Map<String, Integer> geometry = RearCameraRingGeometry.preview();

@@ -1,5 +1,10 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'camera_alignment_page.dart';
+import 'camera_ring_palette_sheet.dart';
 import 'charge_panel_config.dart';
 import 'charge_panel_preview.dart';
 import 'charge_water_effect_preview.dart';
@@ -12,6 +17,8 @@ class ChargePanelSettingsPage extends StatefulWidget {
       _ChargePanelSettingsPageState();
 }
 
+enum _Group { content, colors }
+
 class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
   static const _platform = MethodChannel('com.display.switcher/task');
   final _form = GlobalKey<FormState>();
@@ -21,12 +28,33 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
   };
   ChargePanelConfig? _config;
   Object? _cameraRingGeometry;
+  _Group? _expanded;
+  late Map<String, Object> _savedLayout;
   bool _failed = false;
   bool _saving = false;
   String? _message;
+  String? _notice;
+  Timer? _noticeTimer;
   String t(String key) => AppLocalizations.of(context).translate(key);
   Map<String, Object> get p => _config!.active;
   Map<String, Object> get effects => _config!.effects;
+
+  Map<String, Object> get _previewEffects => {
+    ...effects,
+    if (_cameraRingGeometry != null) 'cameraRingGeometry': _cameraRingGeometry!,
+  };
+  Map<String, Object> get _previewProfile => {
+    ...p,
+    'powerMultiplier': _config!.powerMultiplier,
+    'cellCount': _config!.cellCount,
+  };
+
+  // The two effects and lens geometry have their own save actions. Layout
+  // drafts (including undo) must never write back an earlier effect value.
+  Map<String, Object> get _layoutValues => _config!.toMap()
+    ..removeWhere(
+      (key, _) => ChargePanelConfig.effectDefaults.containsKey(key),
+    );
 
   @override
   void initState() {
@@ -36,6 +64,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     _multiplier.dispose();
     for (final c in _controllers.values) {
       c.dispose();
@@ -58,6 +87,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
       if (!mounted) return;
       setState(() {
         _config = ChargePanelConfig.fromMap(data);
+        _savedLayout = _layoutValues;
         _cameraRingGeometry = data['cameraRingGeometry'];
         _multiplier.text = _config!.powerMultiplier;
         _failed = false;
@@ -80,26 +110,40 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
     });
   }
 
+  void _undo() {
+    FocusScope.of(context).unfocus();
+    _edit(() {
+      _config = ChargePanelConfig.fromMap({..._savedLayout, ...effects});
+      _multiplier.text = _config!.powerMultiplier;
+      _syncFields();
+    });
+  }
+
   Future<void> _save() async {
     if (_saving) return;
     FocusScope.of(context).unfocus();
     if (!ChargePanelConfig.validMultiplier(_config!.powerMultiplier)) {
-      setState(() => _message = 'panel_multiplier_error');
+      setState(() {
+        _expanded = _Group.content;
+        _message = 'panel_multiplier_error';
+      });
       _form.currentState?.validate();
       return;
     }
     final invalid = _config!.invalidProfile;
     if (invalid != null) {
       _select(invalid);
-      setState(
-        () => _message = ChargePanelConfig.hasData(invalid, p)
+      final hasData = ChargePanelConfig.hasData(invalid, p);
+      setState(() {
+        _expanded = hasData ? _Group.colors : _Group.content;
+        _message = hasData
             ? 'charge_panel_hex_error'
-            : 'charge_panel_choose_item',
-      );
+            : 'charge_panel_choose_item';
+      });
       _form.currentState?.validate();
       return;
     }
-    final values = _config!.toMap();
+    final layoutValues = _layoutValues;
     setState(() {
       _saving = true;
       _message = null;
@@ -109,7 +153,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
       saved =
           await _platform.invokeMethod<bool>(
             'setChargePanelSettings',
-            values,
+            layoutValues,
           ) ==
           true;
     } catch (_) {}
@@ -118,10 +162,69 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
       _saving = false;
       _message = saved ? 'charge_panel_saved' : 'charge_panel_save_failed';
       if (saved) {
-        _config = ChargePanelConfig.fromMap(values);
+        _savedLayout = layoutValues;
+        _config = ChargePanelConfig.fromMap({...layoutValues, ...effects});
         _syncFields();
       }
     });
+  }
+
+  void _notify(String key) {
+    _noticeTimer?.cancel();
+    setState(() => _notice = key);
+    _noticeTimer = Timer(const Duration(seconds: 2), () {
+      setState(() => _notice = null);
+    });
+  }
+
+  Future<void> _saveEffect(
+    String method,
+    Map<String, Object> values, {
+    String? confirmation,
+  }) async {
+    if (!mounted || _saving) return;
+    setState(() => _saving = true);
+    var saved = false;
+    try {
+      saved = await _platform.invokeMethod<bool>(method, values) == true;
+    } catch (_) {
+      // Leave both the last applied effect and the layout draft intact.
+    }
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      if (saved) effects.addAll(values);
+    });
+    if (!saved) {
+      _notify('charge_panel_save_failed');
+    } else if (confirmation != null) {
+      _notify(confirmation);
+    }
+  }
+
+  Future<void> _saveWaterEffect({bool? enabled, String? color}) {
+    if (!mounted) return Future.value();
+    return _saveEffect('setRearWaterEffect', {
+      'waterLevelEnabled': enabled ?? effects['waterLevelEnabled']!,
+      'waterLevelColor': color ?? effects['waterLevelColor']!,
+    }, confirmation: color == null ? null : 'panel_water_saved');
+  }
+
+  Future<void> _editRingPalette() async {
+    FocusScope.of(context).unfocus();
+    final saved = await showCameraRingPaletteSheet(
+      context,
+      layout: _config!.layout,
+      profile: _previewProfile,
+      effects: _previewEffects,
+    );
+    if (!mounted || saved == null) return;
+    setState(() => effects.addAll(saved));
+    _notify(
+      saved['cameraRingsCustomPalette'] == true
+          ? 'panel_palette_saved'
+          : 'panel_palette_restored',
+    );
   }
 
   Future<void> _pickRgb(String key) async {
@@ -165,7 +268,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
           title: Text(title),
-          scrollable: presets.isNotEmpty,
+          scrollable: true,
           content: SizedBox(
             width: 300,
             child: Column(
@@ -266,11 +369,18 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
         isExpanded: true,
         decoration: InputDecoration(
           labelText: t('panel_$key'),
-          border: const OutlineInputBorder(),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 14,
+          ),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
         ),
         items: [
           for (final v in values)
-            DropdownMenuItem(value: v, child: Text(t('$labelPrefix$v'))),
+            DropdownMenuItem(
+              value: v,
+              child: Text(t('$labelPrefix$v'), overflow: TextOverflow.ellipsis),
+            ),
         ],
         onChanged: _saving
             ? null
@@ -278,12 +388,15 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                 if (v != null) _edit(() => p[key] = v);
               },
       );
-  Widget _toggle(String key) => SwitchListTile(
+  Widget _toggle(String key) => CheckboxListTile(
+    controlAffinity: ListTileControlAffinity.leading,
+    dense: true,
+    visualDensity: const VisualDensity(horizontal: -3),
     key: ValueKey('toggle-$key'),
     contentPadding: EdgeInsets.zero,
-    title: Text(t('panel_$key')),
+    title: Text(t('panel_$key'), style: Theme.of(context).textTheme.bodyMedium),
     value: p[key] == true,
-    onChanged: _saving ? null : (v) => _edit(() => p[key] = v),
+    onChanged: _saving ? null : (v) => _edit(() => p[key] = v == true),
   );
   Widget _color(String key) => TextFormField(
     key: ValueKey('color-$key'),
@@ -321,6 +434,9 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
         ),
       ),
     ),
+    autovalidateMode: _message == 'charge_panel_hex_error'
+        ? AutovalidateMode.always
+        : AutovalidateMode.onUserInteraction,
     validator: (v) => ChargePanelConfig.rgb.hasMatch(v?.trim() ?? '')
         ? null
         : t('charge_panel_hex_error'),
@@ -332,61 +448,14 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
     backgroundColor: Color(0xFF000000 | int.parse(hex.substring(1), radix: 16)),
   );
 
-  Widget _cameraColor(String key) {
-    final current = effects[key]! as String;
-    final label = t('panel_color_$key');
-    final choices = ChargePanelConfig.cameraColorChoices[key];
-    if (choices != null) {
-      return DropdownButtonFormField<String>(
-        key: ValueKey('effect-color-$key-$current'),
-        value: current,
-        isExpanded: true,
-        decoration: InputDecoration(
-          labelText: label,
-          border: const OutlineInputBorder(),
-        ),
-        items: [
-          for (final hex in choices)
-            DropdownMenuItem(
-              value: hex,
-              child: Row(
-                children: [
-                  _colorSwatch(hex),
-                  const SizedBox(width: 10),
-                  Text(hex),
-                ],
-              ),
-            ),
-        ],
-        onChanged: _saving
-            ? null
-            : (hex) {
-                if (hex != null) _edit(() => effects[key] = hex);
-              },
-      );
-    }
-    return ListTile(
-      key: ValueKey('effect-color-$key'),
-      contentPadding: EdgeInsets.zero,
-      title: Text(label),
-      trailing: _colorSwatch(current),
-      enabled: !_saving,
-      onTap: _saving
-          ? null
-          : () async {
-              final choice = await _showRgbPicker(label, current);
-              if (mounted && choice != null) _edit(() => effects[key] = choice);
-            },
-    );
-  }
-
   List<Widget> _waterPalette() {
     final current = effects['waterLevelColor']! as String;
     final label = t('panel_water_color');
     return [
       ListTile(
         key: const ValueKey('effect-color-waterLevelColor'),
-        contentPadding: EdgeInsets.zero,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+        leading: const Icon(Icons.colorize_outlined),
         title: Text(label),
         trailing: current.isEmpty
             ? Text(t('panel_camera_palette_default'))
@@ -412,105 +481,431 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                   current.isEmpty ? autoHex : current,
                   presets: const ['#29B6F6', '#26A69A', '#9575CD', '#FFB74D'],
                 );
-                if (mounted && choice != null) {
-                  _edit(() => effects['waterLevelColor'] = choice);
-                }
+                if (choice != null) await _saveWaterEffect(color: choice);
               },
       ),
       if (current.isNotEmpty)
         Align(
-          alignment: AlignmentDirectional.centerStart,
+          alignment: AlignmentDirectional.centerEnd,
           child: TextButton(
             key: const ValueKey('reset-water-color'),
-            onPressed: _saving
-                ? null
-                : () => _edit(() => effects['waterLevelColor'] = ''),
+            onPressed: _saving ? null : () => _saveWaterEffect(color: ''),
             child: Text(t('panel_water_color_reset')),
           ),
         ),
     ];
   }
 
-  Widget _cameraPalette() {
-    final custom = effects['cameraRingsCustomPalette'] == true;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
+  Future<void> _alignCameras() async {
+    FocusScope.of(context).unfocus();
+    final geometry = await Navigator.of(context).push<Map<String, int>>(
+      MaterialPageRoute(
+        builder: (_) => CameraAlignmentPage(
+          settings: {
+            ...p,
+            ...effects,
+            'layout': _config!.layout,
+            'powerMultiplier': _config!.powerMultiplier,
+            'cellCount': _config!.cellCount,
+          },
+        ),
+      ),
+    );
+    if (!mounted || geometry == null) return;
+    _edit(() => _cameraRingGeometry = geometry);
+    _notify('panel_alignment_saved');
+  }
+
+  Widget _sectionLabel(String key) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+    child: Text(
+      t(key),
+      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    ),
+  );
+
+  Widget _block(List<Widget> rows) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.brightness == Brightness.dark
+          ? const Color(0xFF181922)
+          : colors.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: ListTileTheme(
+        iconColor: colors.primary,
+        minLeadingWidth: 20,
+        horizontalTitleGap: 12,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ChoiceChip(
-              key: const ValueKey('camera-palette-default'),
-              label: Text(t('panel_camera_palette_default')),
-              selected: !custom,
-              onSelected: _saving
-                  ? null
-                  : (_) => _edit(
-                      () => effects['cameraRingsCustomPalette'] = false,
-                    ),
-            ),
-            ChoiceChip(
-              key: const ValueKey('camera-palette-custom'),
-              label: Text(t('panel_camera_palette_custom')),
-              selected: custom,
-              onSelected: _saving
-                  ? null
-                  : (_) =>
-                        _edit(() => effects['cameraRingsCustomPalette'] = true),
-            ),
+            for (var i = 0; i < rows.length; i++) ...[
+              if (i > 0)
+                Divider(
+                  height: 1,
+                  color: colors.outlineVariant.withValues(alpha: .55),
+                ),
+              rows[i],
+            ],
           ],
         ),
-        if (custom) ...[
-          const SizedBox(height: 8),
-          for (final key in ChargePanelConfig.cameraColorDefaults.keys)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _cameraColor(key),
-            ),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TextButton(
-              onPressed: _saving
-                  ? null
-                  : () => _edit(
-                      () =>
-                          effects.addAll(ChargePanelConfig.cameraColorDefaults),
-                    ),
-              child: Text(t('panel_camera_palette_reset')),
-            ),
-          ),
-        ],
-      ],
+      ),
     );
   }
 
+  Widget _optionRow({
+    required String key,
+    required IconData icon,
+    required String title,
+    required VoidCallback onTap,
+    String? summary,
+    List<String> swatches = const [],
+    bool? expanded,
+  }) {
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.primary;
+    final detail = expanded == true
+        ? accent
+        : theme.colorScheme.onSurfaceVariant;
+    return Semantics(
+      expanded: expanded,
+      button: true,
+      child: InkWell(
+        key: ValueKey(key),
+        onTap: _saving ? null : onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 58),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(
+              children: [
+                Icon(icon, color: accent, size: 21),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text(title, style: theme.textTheme.titleMedium),
+                      if (summary != null)
+                        Wrap(
+                          spacing: 7,
+                          runSpacing: 3,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (swatches.isNotEmpty)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (final color in swatches)
+                                    SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: _colorSwatch(color),
+                                    ),
+                                ],
+                              ),
+                            Text(
+                              summary,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: detail,
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(
+                  expanded == null
+                      ? Icons.chevron_right
+                      : expanded
+                      ? Icons.expand_less
+                      : Icons.expand_more,
+                  size: 21,
+                  color: detail,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _effects() {
+    final custom = effects['cameraRingsCustomPalette'] == true;
+    final ringColors = custom ? effects : ChargePanelConfig.cameraColorDefaults;
+    return _block([
+      SwitchListTile(
+        key: const ValueKey('effect-waterLevelEnabled'),
+        secondary: const Icon(Icons.water_drop_outlined),
+        title: Text(t('panel_effect_waterLevelEnabled')),
+        value: effects['waterLevelEnabled'] == true,
+        onChanged: _saving ? null : (v) => _saveWaterEffect(enabled: v),
+      ),
+      if (effects['waterLevelEnabled'] == true)
+        Column(children: _waterPalette()),
+      SwitchListTile(
+        key: const ValueKey('effect-cameraRingsEnabled'),
+        secondary: const Icon(Icons.camera_outlined),
+        title: Text(t('panel_effect_cameraRingsEnabled')),
+        value: effects['cameraRingsEnabled'] == true,
+        onChanged: _saving
+            ? null
+            : (v) =>
+                  _saveEffect('setRearRingsEnabled', {'cameraRingsEnabled': v}),
+      ),
+      if (effects['cameraRingsEnabled'] == true) ...[
+        _optionRow(
+          key: 'camera-palette',
+          icon: Icons.palette_outlined,
+          title: t('panel_ring_palette'),
+          summary: t(custom ? 'panel_custom' : 'panel_default'),
+          swatches: [
+            for (final k in [
+              'cameraRingBatteryFull',
+              'cameraRingTempCool',
+              'cameraRingPower',
+            ])
+              ringColors[k]! as String,
+          ],
+          onTap: _editRingPalette,
+        ),
+        _optionRow(
+          key: 'camera-alignment',
+          icon: Icons.center_focus_strong_outlined,
+          title: t('panel_camera_alignment'),
+          onTap: _alignCameras,
+        ),
+      ],
+    ]);
+  }
+
+  static const _palettes = {
+    'dracula': [
+      '#0A0B10',
+      '#BD93F9',
+      '#50FA7B',
+      '#8BE9FD',
+      '#F8F8F2',
+      '#8BE9FD',
+    ],
+    'light': ['#F4F4F7', '#663399', '#197438', '#00687B', '#20212B', '#00687B'],
+    'amber': ['#000000', '#FFB86C', '#F1FA8C', '#FFB86C', '#F8F8F2', '#FFB86C'],
+  };
+
+  String? get _preset {
+    final colors = ChargePanelConfig.colors;
+    for (final entry in _palettes.entries) {
+      if (colors.asMap().entries.every(
+        (e) =>
+            (p[e.value] as String).trim().toUpperCase() == entry.value[e.key],
+      )) {
+        return entry.key;
+      }
+    }
+    return null;
+  }
+
   void _palette(String name) {
-    final values = switch (name) {
-      'light' => [
-        '#F4F4F7',
-        '#663399',
-        '#197438',
-        '#00687B',
-        '#20212B',
-        '#00687B',
-      ],
-      'amber' => [
-        '#000000',
-        '#FFB86C',
-        '#F1FA8C',
-        '#FFB86C',
-        '#F8F8F2',
-        '#FFB86C',
-      ],
-      _ => ['#0A0B10', '#BD93F9', '#50FA7B', '#8BE9FD', '#F8F8F2', '#8BE9FD'],
-    };
+    final values = _palettes[name]!;
     _edit(() {
       for (var i = 0; i < values.length; i++) {
         p[ChargePanelConfig.colors[i]] = values[i];
       }
       _syncFields();
     });
+  }
+
+  Widget _fold(
+    _Group group,
+    IconData icon,
+    String title,
+    String summary,
+    Widget Function() content, {
+    List<String> swatches = const [],
+  }) {
+    final open = _expanded == group;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _optionRow(
+          key: 'group-${group.name}',
+          icon: icon,
+          title: t(title),
+          summary: summary,
+          swatches: swatches,
+          expanded: open,
+          onTap: () {
+            FocusScope.of(context).unfocus();
+            setState(() => _expanded = open ? null : group);
+          },
+        ),
+        if (open)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+            child: content(),
+          ),
+      ],
+    );
+  }
+
+  Widget _columns(List<Widget> children, {double runSpacing = 0}) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        const gap = 10.0;
+        final minWidth =
+            (AppLocalizations.of(context).languageCode == 'zh' ? 138 : 172) *
+            MediaQuery.textScalerOf(context).scale(14) /
+            14;
+        final width = box.maxWidth >= 2 * minWidth + gap
+            ? (box.maxWidth - gap) / 2
+            : box.maxWidth;
+        return Wrap(
+          spacing: gap,
+          runSpacing: runSpacing,
+          children: [
+            for (final child in children) SizedBox(width: width, child: child),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _displayContent() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _columns([
+        _choice('slot1', ChargePanelConfig.metrics, 'panel_metric_'),
+        _choice('slot2', ChargePanelConfig.metrics, 'panel_metric_'),
+        _choice('textSize', ['small', 'normal', 'large'], 'panel_size_'),
+        _choice('smoothing', ['instant', '3s', '5s'], 'panel_smoothing_'),
+      ], runSpacing: 14),
+      const SizedBox(height: 10),
+      _columns([
+        for (final field in [
+          'Power',
+          'Status',
+          'Chart',
+          'Current',
+          'Voltage',
+          'Peak',
+          'Average',
+          'Elapsed',
+          'Eta',
+        ])
+          _toggle('show$field'),
+        if (_config!.layout == 'ring') _toggle('showRing'),
+      ]),
+      const Divider(),
+      Text(t('panel_advanced'), style: Theme.of(context).textTheme.titleSmall),
+      const SizedBox(height: 6),
+      Text(
+        t('panel_calibration_note'),
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      const SizedBox(height: 14),
+      _columns([
+        TextFormField(
+          key: const ValueKey('calibration-multiplier'),
+          controller: _multiplier,
+          enabled: !_saving,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(
+            labelText: t('panel_multiplier'),
+            border: const OutlineInputBorder(),
+          ),
+          autovalidateMode: _message == 'panel_multiplier_error'
+              ? AutovalidateMode.always
+              : AutovalidateMode.onUserInteraction,
+          validator: (v) => ChargePanelConfig.validMultiplier(v ?? '')
+              ? null
+              : t('panel_multiplier_error'),
+          onChanged: (v) => _edit(() => _config!.powerMultiplier = v),
+        ),
+        DropdownButtonFormField<String>(
+          value: _config!.cellCount,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: t('panel_cells'),
+            border: const OutlineInputBorder(),
+          ),
+          items: [
+            for (final cells in ['unknown', '1', '2', '3', '4'])
+              DropdownMenuItem(
+                value: cells,
+                child: Text(cells == 'unknown' ? t('panel_unknown') : cells),
+              ),
+          ],
+          onChanged: _saving
+              ? null
+              : (v) {
+                  if (v != null) _edit(() => _config!.cellCount = v);
+                },
+        ),
+      ], runSpacing: 12),
+    ],
+  );
+
+  Widget _pageColors() {
+    final preset = _preset;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final name in _palettes.keys)
+              ChoiceChip(
+                selected: name == preset,
+                label: Text(t('panel_palette_$name')),
+                onSelected: _saving ? null : (_) => _palette(name),
+              ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        for (final key in ChargePanelConfig.colors)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _color(key),
+          ),
+      ],
+    );
+  }
+
+  Widget _appearance() {
+    final preset = _preset;
+    return _block([
+      _fold(
+        _Group.content,
+        Icons.grid_view_outlined,
+        'panel_display_content',
+        [
+          'slot1',
+          'slot2',
+        ].map((key) => t('panel_metric_${p[key]}')).join(' · '),
+        _displayContent,
+      ),
+      _fold(
+        _Group.colors,
+        Icons.palette_outlined,
+        'panel_page_colors',
+        t(preset == null ? 'panel_custom' : 'panel_palette_$preset'),
+        _pageColors,
+        swatches: [
+          for (final k in ['powerColor', 'levelColor', 'temperatureColor'])
+            if (ChargePanelConfig.rgb.hasMatch(p[k]! as String))
+              p[k]! as String,
+        ],
+      ),
+    ]);
   }
 
   Widget _body() {
@@ -534,6 +929,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
     if (_config == null) {
       return const Center(child: CircularProgressIndicator());
     }
+    final dirty = !mapEquals(_layoutValues, _savedLayout);
     return SingleChildScrollView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.all(16),
@@ -573,158 +969,22 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                   key: const ValueKey('panel-preview'),
                   child: ChargePanelPreview(
                     layout: _config!.layout,
-                    effects: {
-                      ...effects,
-                      if (_cameraRingGeometry != null)
-                        'cameraRingGeometry': _cameraRingGeometry!,
-                    },
-                    profile: {
-                      ...p,
-                      'powerMultiplier': _config!.powerMultiplier,
-                      'cellCount': _config!.cellCount,
-                    },
+                    effects: _previewEffects,
+                    profile: _previewProfile,
                     text: t,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
-                  t(
-                    effects['waterLevelEnabled'] == true ||
-                            effects['cameraRingsEnabled'] == true
-                        ? 'panel_effect_preview_note'
-                        : 'panel_preview_note',
-                  ),
+                  t('panel_preview_note'),
                   style: Theme.of(context).textTheme.bodySmall,
+                  textAlign: TextAlign.center,
                 ),
+                _sectionLabel('panel_effects'),
+                _effects(),
+                _sectionLabel('panel_display_section'),
+                _appearance(),
                 const SizedBox(height: 12),
-                Text(
-                  t('panel_effects'),
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-                for (final key in [
-                  'waterLevelEnabled',
-                  'cameraRingsEnabled',
-                ]) ...[
-                  SwitchListTile(
-                    key: ValueKey('effect-$key'),
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(t('panel_effect_$key')),
-                    value: effects[key] == true,
-                    onChanged: _saving
-                        ? null
-                        : (value) => _edit(() => effects[key] = value),
-                  ),
-                  if (effects[key] == true)
-                    if (key == 'waterLevelEnabled')
-                      ..._waterPalette()
-                    else
-                      _cameraPalette(),
-                ],
-                _toggle('showPower'),
-                _toggle('showStatus'),
-                _toggle('showChart'),
-                for (final field in [
-                  'Current',
-                  'Voltage',
-                  'Peak',
-                  'Average',
-                  'Elapsed',
-                  'Eta',
-                ])
-                  _toggle('show$field'),
-                if (_config!.layout == 'ring') _toggle('showRing'),
-                const SizedBox(height: 12),
-                _choice('slot1', ChargePanelConfig.metrics, 'panel_metric_'),
-                const SizedBox(height: 12),
-                _choice('slot2', ChargePanelConfig.metrics, 'panel_metric_'),
-                const SizedBox(height: 12),
-                _choice('textSize', [
-                  'small',
-                  'normal',
-                  'large',
-                ], 'panel_size_'),
-                const SizedBox(height: 12),
-                _choice('smoothing', [
-                  'instant',
-                  '3s',
-                  '5s',
-                ], 'panel_smoothing_'),
-                const SizedBox(height: 18),
-                Text(
-                  t('panel_palette'),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final name in ['dracula', 'light', 'amber'])
-                      ActionChip(
-                        label: Text(t('panel_palette_$name')),
-                        onPressed: _saving ? null : () => _palette(name),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                for (final key in ChargePanelConfig.colors)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _color(key),
-                  ),
-                ExpansionTile(
-                  title: Text(t('panel_advanced')),
-                  maintainState: true,
-                  childrenPadding: const EdgeInsets.only(bottom: 16),
-                  children: [
-                    Text(
-                      t('panel_calibration_note'),
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      key: const ValueKey('calibration-multiplier'),
-                      controller: _multiplier,
-                      enabled: !_saving,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: InputDecoration(
-                        labelText: t('panel_multiplier'),
-                        border: const OutlineInputBorder(),
-                      ),
-                      validator: (v) =>
-                          ChargePanelConfig.validMultiplier(v ?? '')
-                          ? null
-                          : t('panel_multiplier_error'),
-                      onChanged: (v) =>
-                          _edit(() => _config!.powerMultiplier = v),
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      value: _config!.cellCount,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: t('panel_cells'),
-                        border: const OutlineInputBorder(),
-                      ),
-                      items: [
-                        for (final cells in ['unknown', '1', '2', '3', '4'])
-                          DropdownMenuItem(
-                            value: cells,
-                            child: Text(
-                              cells == 'unknown' ? t('panel_unknown') : cells,
-                            ),
-                          ),
-                      ],
-                      onChanged: _saving
-                          ? null
-                          : (v) {
-                              if (v != null) {
-                                _edit(() => _config!.cellCount = v);
-                              }
-                            },
-                    ),
-                  ],
-                ),
                 if (_message != null)
                   Semantics(
                     liveRegion: true,
@@ -740,11 +1000,33 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                       ),
                     ),
                   ),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 8,
-                  children: [
-                    TextButton(
+                if (dirty)
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    children: [
+                      TextButton(
+                        key: const ValueKey('undo-profile'),
+                        onPressed: _saving ? null : _undo,
+                        child: Text(t('panel_undo')),
+                      ),
+                      FilledButton(
+                        key: const ValueKey('save-profile'),
+                        onPressed: _saving ? null : _save,
+                        child: Text(
+                          t(
+                            _saving
+                                ? 'charge_panel_saving'
+                                : 'panel_save_layout',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                if (_expanded != null)
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton(
                       onPressed: _saving
                           ? null
                           : () => _edit(() {
@@ -754,17 +1036,7 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
                             }),
                       child: Text(t('panel_reset_current')),
                     ),
-                    FilledButton(
-                      key: const ValueKey('save-profile'),
-                      onPressed: _saving ? null : _save,
-                      child: Text(
-                        t(
-                          _saving ? 'charge_panel_saving' : 'charge_panel_save',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
               ],
             ),
           ),
@@ -776,6 +1048,37 @@ class _ChargePanelSettingsPageState extends State<ChargePanelSettingsPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(t('charge_panel_settings'))),
-    body: SafeArea(top: false, child: _body()),
+    body: SafeArea(
+      top: false,
+      child: Stack(
+        alignment: Alignment.topCenter,
+        children: [
+          SizedBox.expand(child: _body()),
+          if (_notice != null)
+            IgnorePointer(
+              child: Semantics(
+                liveRegion: true,
+                child: Material(
+                  elevation: 3,
+                  color: Theme.of(context).colorScheme.inverseSurface,
+                  borderRadius: BorderRadius.circular(22),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 10,
+                    ),
+                    child: Text(
+                      t(_notice!),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onInverseSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
   );
 }

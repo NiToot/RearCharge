@@ -10,7 +10,12 @@ final class RearChargeSession {
     static final class Sample {
         final long at;
         final double watts;
-        Sample(long at, double watts) { this.at = at; this.watts = watts; }
+        final int direction;
+        Sample(long at, double watts, int direction) {
+            this.at = at;
+            this.watts = watts;
+            this.direction = direction;
+        }
     }
 
     static final class Snapshot {
@@ -29,7 +34,9 @@ final class RearChargeSession {
             this.etaSource = etaSource; this.etaReason = etaReason;
         }
         double displayWatts(int averageSeconds) {
-            if (history.isEmpty() || now - history.get(history.size() - 1).at >= 3000 || !Double.isFinite(watts)) return Double.NaN;
+            if (history.isEmpty() || !Double.isFinite(watts)) return Double.NaN;
+            Sample latest = history.get(history.size() - 1);
+            if (now - latest.at >= 3000) return Double.NaN;
             if (averageSeconds <= 0) return watts;
             double total = 0;
             int count = 0;
@@ -37,7 +44,7 @@ final class RearChargeSession {
             for (int i = history.size() - 1; i >= 0; i--) {
                 Sample sample = history.get(i);
                 if (now - sample.at >= averageSeconds * 1000L || !Double.isFinite(sample.watts)
-                        || Math.signum(sample.watts) != Math.signum(watts)) break;
+                        || sample.direction != latest.direction) break;
                 total += sample.watts;
                 count++;
             }
@@ -93,7 +100,8 @@ final class RearChargeSession {
         if (status != 2) estimatedMs = -1;
         if (status == 2 && watts >= 0) peak = Double.isNaN(peak) ? watts : Math.max(peak, watts);
         if (!samples.isEmpty() && samples.getLast().at == now) samples.removeLast();
-        samples.addLast(new Sample(now, watts));
+        int direction = status == 2 ? 1 : status == 3 ? -1 : (int) Math.signum(watts);
+        samples.addLast(new Sample(now, watts, direction));
         while (!samples.isEmpty() && (samples.getFirst().at < now - 120000 || samples.size() > 121)) samples.removeFirst();
     }
 
@@ -126,8 +134,9 @@ final class RearChargeSession {
         if (eta < 0 && state.equals("charging") && level >= 0 && level < 100
                 && lastSampleAt >= 0 && now - lastSampleAt <= 15000 && progress.size() >= 2) {
             LevelPoint first = progress.getFirst();
-            int gained = level - first.level;
-            long observed = now - first.at;
+            LevelPoint last = progress.getLast();
+            int gained = last.level - first.level;
+            long observed = last.at - first.at;
             if (gained >= 2 && observed >= 60000) {
                 long trend = Math.round((100.0 - level) * observed / gained);
                 if (trend > 0 && trend <= 86400000) {

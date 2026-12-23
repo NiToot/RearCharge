@@ -7,6 +7,7 @@ import java.util.regex.Pattern;
 
 /** Exact identities, shared by the framework backend and the shell compatibility fallback. */
 final class TaskSnapshot {
+    static final String REAR_LAUNCHER = "com.xiaomi.subscreencenter";
     static final class Task {
         final int id, rootId, displayId;
         final String packageName;
@@ -64,6 +65,10 @@ final class TaskSnapshot {
     Task foreground(int displayId) {
         for (Task task : tasks) if (task.displayId == displayId && task.visible) return task;
         return null;
+    }
+    static boolean canShowRearCharging(String appPackage, String foreground) {
+        return foreground == null || foreground.startsWith(appPackage + ":")
+                || foreground.startsWith(REAR_LAUNCHER + ":");
     }
     boolean isSingleTaskRoot(Task target) {
         int count = 0;

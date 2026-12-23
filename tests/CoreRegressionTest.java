@@ -1,6 +1,9 @@
 package com.tgwgroup.MiRearScreenSwitcher;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.TimeoutException;
 
 /** Dependency-free executable tests against the production parser and subprocess runner. */
@@ -101,6 +104,7 @@ public final class CoreRegressionTest {
                 && RearAnimationManager.isCurrent(RearAnimationManager.AnimationType.NOTIFICATION, notificationSession),
                 "stopping charge must not end an unrelated notification");
         RearAnimationManager.endAnimation(RearAnimationManager.AnimationType.NOTIFICATION, notificationSession);
+        supportCodeWriteRollback();
         File sh = new File(System.getProperty("os.name").startsWith("Windows") ? "C:/Program Files/Git/bin/bash.exe" : "/bin/sh");
         if (sh.isFile()) {
             String notification = "notice $(printf injected) `printf injected`; \"'\\ end";
@@ -113,5 +117,26 @@ public final class CoreRegressionTest {
             } finally { java.nio.file.Files.deleteIfExists(script); }
         }
         System.out.println("PASS: " + assertions + " core regression assertions");
+    }
+
+    private static void supportCodeWriteRollback() throws IOException {
+        Path target = Files.createTempFile("rear-charge-code", ".jpg");
+        try {
+            SupportCodeWrite.run(() -> Files.write(target, new byte[]{1, 2}), () -> Files.delete(target));
+            check(Files.size(target) == 2, "the successful image is kept");
+            IOException interruptedWrite = new IOException("Write interrupted");
+            try {
+                SupportCodeWrite.run(() -> {
+                    Files.write(target, new byte[]{1});
+                    throw interruptedWrite;
+                }, () -> Files.delete(target));
+                throw new AssertionError("the failed image write must report the original failure");
+            } catch (IOException expected) {
+                check(expected == interruptedWrite && !Files.exists(target),
+                        "a failed image write rolls back the incomplete file and reports its cause");
+            }
+        } finally {
+            Files.deleteIfExists(target);
+        }
     }
 }

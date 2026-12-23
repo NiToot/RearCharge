@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +14,7 @@ void main() {
     (tester) async {
       final calls = <MethodCall>[];
       var failSave = true;
+      Completer<bool>? permission;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         call,
       ) async {
@@ -26,8 +29,10 @@ void main() {
           case 'setTemperatureSettings':
             if (failSave) throw PlatformException(code: 'FAILED');
             return true;
+          case 'requestNotificationPermission':
+            return permission?.future ?? false;
           case 'testTemperatureNotification':
-            return false;
+            return true;
           default:
             return null;
         }
@@ -71,6 +76,22 @@ void main() {
       expect(
         find.text('Not sent. Allow notifications, then retry.'),
         findsOneWidget,
+      );
+      expect(
+        calls.where((c) => c.method == 'testTemperatureNotification'),
+        isEmpty,
+      );
+      permission = Completer<bool>();
+      await tap('test-temperature');
+      expect(
+        calls.where((c) => c.method == 'testTemperatureNotification'),
+        isEmpty,
+      );
+      permission.complete(true);
+      await tester.pumpAndSettle();
+      expect(
+        calls.where((c) => c.method == 'testTemperatureNotification'),
+        hasLength(1),
       );
       expect(calls.where((c) => c.method == 'toggleChargingService'), isEmpty);
       expect(tester.takeException(), isNull);

@@ -24,6 +24,7 @@ final class RearChargeSettings {
     static final String WATER_LEVEL_ENABLED = "waterLevelEnabled";
     static final String WATER_LEVEL_COLOR = "waterLevelColor";
     static final String CAMERA_RINGS_ENABLED = "cameraRingsEnabled";
+    static final String COUNTDOWN_MINUTES = "rear_countdown_minutes";
     static final String[] LAYOUTS = {"classic", "trend", "ring"};
     private static final Pattern RGB = Pattern.compile("#[0-9A-Fa-f]{6}");
     private static final Set<String> METRICS = Set.of("none", "level", "temperature", "elapsed", "peak", "current", "voltage");
@@ -38,10 +39,34 @@ final class RearChargeSettings {
             "cameraRingBatteryFull", Set.of("#50FA7B", "#72F1A6", "#30D86B"),
             "cameraRingTempHot", Set.of("#FF6257", "#FF784B"),
             "cameraRingPower", Set.of("#BD93F9", "#D8B4FE", "#A987ED"));
+    private static final Set<String> RING_PALETTE_KEYS = Set.of(
+            "cameraRingsCustomPalette", "cameraRingBatteryLow", "cameraRingBatteryMid", "cameraRingBatteryFull",
+            "cameraRingTempCool", "cameraRingTempWarm", "cameraRingTempHot", "cameraRingPower");
+
+    static int storedCountdownMinutes(Object value) {
+        return value instanceof Integer && (Integer) value > 0 ? (Integer) value : 10;
+    }
+
+    static int countdownMinutes(Object value) {
+        if (!(value instanceof Integer) || (Integer) value <= 0)
+            throw new IllegalArgumentException("Countdown must be a positive number of minutes");
+        return (Integer) value;
+    }
+
+    private static String storedLayout(Map<String, ?> stored) {
+        Object layout = stored.get("layout");
+        if (isLayout(layout)) return (String) layout;
+        // Independent effect saves leave the layout unset. Only an older profile
+        // should opt a user into the legacy layout, even after camera calibration.
+        for (String key : stored.keySet()) {
+            if (!EFFECT_DEFAULTS.containsKey(key) && !key.startsWith("lens.")) return "classic";
+        }
+        return "trend";
+    }
 
     static Map<String, Object> fromStored(Map<String, ?> stored) {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("layout", isLayout(stored.get("layout")) ? stored.get("layout") : stored.isEmpty() ? "trend" : "classic");
+        result.put("layout", storedLayout(stored));
         result.put("detailsEnabled", false);
         result.put("powerMultiplier", validMultiplier(stored.get("powerMultiplier")) ? stored.get("powerMultiplier") : "1.00");
         result.put("cellCount", validCells(stored.get("cellCount")) ? stored.get("cellCount") : "unknown");
@@ -94,6 +119,39 @@ final class RearChargeSettings {
             if (!hasData(layout, profile)) throw new IllegalArgumentException("Show at least one metric in " + layout);
         }
         return result;
+    }
+
+    static Map<String, Object> validateLayout(Object values) {
+        if (!(values instanceof Map)) throw new IllegalArgumentException("Expected charge page settings");
+        // Older drafts may still include stale effect values. A layout save must
+        // never validate or reapply them after a separate Apply operation.
+        Map<?, ?> layout = new LinkedHashMap<>((Map<?, ?>) values);
+        layout.keySet().removeAll(EFFECT_DEFAULTS.keySet());
+        return validate(layout);
+    }
+
+    private static Map<String, Object> validateEffects(Object values, Set<String> keys) {
+        if (!(values instanceof Map)) throw new IllegalArgumentException("Expected charge effect settings");
+        Map<?, ?> input = (Map<?, ?>) values;
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (String key : keys) {
+            Object value = normalizeEffect(key, EFFECT_DEFAULTS.get(key), input.get(key));
+            if (value == null) throw new IllegalArgumentException("Invalid " + key);
+            result.put(key, value);
+        }
+        return result;
+    }
+
+    static Map<String, Object> validateWaterEffect(Object values) {
+        return validateEffects(values, Set.of(WATER_LEVEL_ENABLED, WATER_LEVEL_COLOR));
+    }
+
+    static Map<String, Object> validateRingPalette(Object values) {
+        return validateEffects(values, RING_PALETTE_KEYS);
+    }
+
+    static Map<String, Object> validateRingsEnabled(Object values) {
+        return validateEffects(values, Set.of(CAMERA_RINGS_ENABLED));
     }
 
     static Map<String, Object> profile(Map<String, Object> settings) {

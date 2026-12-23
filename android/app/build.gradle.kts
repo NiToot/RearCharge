@@ -41,6 +41,11 @@ android {
         aidl = true
         buildConfig = true
     }
+    sourceSets.getByName("main").aidl.srcDir("../rear-api/aidl")
+    sourceSets.getByName("main").java.srcDir("../rear-api/java")
+    // Ship the entry point and META-INF/xposed metadata in the main APK only.
+    sourceSets.getByName("main").java.srcDir("../lsp/src/main/java")
+    sourceSets.getByName("main").resources.srcDir("../lsp/src/main/resources")
     
     lint {
         disable.add("Instantiatable")
@@ -82,10 +87,28 @@ flutter {
     source = "../.."
 }
 
+// Allow a pre-fetched copy of the official artifacts for offline builds.
+providers.gradleProperty("libsuMavenRepo").orNull?.let { localRepo ->
+    val localLibsu = repositories.maven {
+        url = uri(localRepo)
+        content { includeGroup("com.github.topjohnwu.libsu") }
+    }
+    repositories.exclusiveContent {
+        forRepositories(localLibsu)
+        filter { includeGroup("com.github.topjohnwu.libsu") }
+    }
+}
+
 dependencies {
+    // Loaded by LSPosed in the rear display host. Never bundle the framework itself.
+    compileOnly(files("../lsp/libs/libxposed-api-101.0.1.jar"))
+
     // Shizuku API
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+
+    // User-initiated direct root binding. The service module brings in libsu core.
+    implementation("com.github.topjohnwu.libsu:service:6.0.0")
 }
 
 // Optional external signing script; credentials remain outside the repository.

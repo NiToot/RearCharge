@@ -4,6 +4,8 @@ import 'charge_camera_ring_preview.dart';
 import 'charge_panel_config.dart';
 import 'charge_water_effect_preview.dart';
 
+typedef ChargePreviewReadings = ({int level, double temperature, double watts});
+
 /// A draft preview only. The Android panel renders actual service snapshots.
 class ChargePanelPreview extends StatelessWidget {
   const ChargePanelPreview({
@@ -13,15 +15,22 @@ class ChargePanelPreview extends StatelessWidget {
     required this.text,
     this.temperatureAlert = false,
     this.effects = const {},
+    this.sample,
   });
   final String layout;
   final Map<String, Object> profile;
   final String Function(String) text;
   final bool temperatureAlert;
+  final ChargePreviewReadings? sample;
   final Map<String, Object> effects;
   @override
   Widget build(BuildContext context) => AspectRatio(
-    aspectRatio: 904 / 572,
+    aspectRatio: switch (effects['cameraRingGeometry']) {
+      {'width': final int w, 'height': final int h}
+          when w > 0 && h > 0 && effects['cameraRingsEnabled'] == true =>
+        w / h,
+      _ => 904 / 572,
+    },
     child: ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: CustomPaint(
@@ -31,6 +40,12 @@ class ChargePanelPreview extends StatelessWidget {
           Map.of(effects),
           text,
           temperatureAlert,
+          sample ??
+              (
+                level: 50,
+                temperature: temperatureAlert ? 46.2 : 37.0,
+                watts: 31.3,
+              ),
         ),
       ),
     ),
@@ -44,16 +59,18 @@ class _PanelPainter extends CustomPainter {
     this.effects,
     this.t,
     this.temperatureAlert,
+    this.sample,
   );
   final String layout;
   final Map<String, Object> p;
   final Map<String, Object> effects;
   final String Function(String) t;
+  final ChargePreviewReadings sample;
   final bool temperatureAlert;
   double get multiplier =>
       double.tryParse(p['powerMultiplier']?.toString() ?? '') ?? 1;
-  String get demoPower =>
-      '${(31.3 * (multiplier.isFinite ? multiplier : 1)).toStringAsFixed(1)} W';
+  double get demoWatts =>
+      sample.watts * (multiplier.isFinite && multiplier > 0 ? multiplier : 1);
   Color color(String key) {
     final value = p[key] as String;
     final hex = ChargePanelConfig.rgb.hasMatch(value.trim())
@@ -115,6 +132,7 @@ class _PanelPainter extends CustomPainter {
         size,
         background,
         effects['waterLevelColor'],
+        fraction: sample.level / 100,
       );
     } else if (!cameras) {
       canvas.drawRect(
@@ -127,8 +145,9 @@ class _PanelPainter extends CustomPainter {
         canvas,
         size,
         effects,
-        temperatureAlert: temperatureAlert,
-        multiplier: multiplier,
+        level: sample.level,
+        temperature: sample.temperature,
+        watts: demoWatts,
       );
     } else if (!water) {
       canvas.drawLine(
@@ -172,7 +191,7 @@ class _PanelPainter extends CustomPainter {
     if (fields.contains('level') && !ring) {
       label(
         canvas,
-        '50%',
+        '${sample.level}%',
         const Rect.fromLTWH(460, 12, 114, 40),
         28,
         color('levelColor'),
@@ -190,13 +209,13 @@ class _PanelPainter extends CustomPainter {
       canvas.drawArc(
         bounds,
         -math.pi / 2,
-        2 * math.pi * .50,
+        2 * math.pi * sample.level / 100,
         false,
         paint..color = color('levelColor'),
       );
       label(
         canvas,
-        '50%',
+        '${sample.level}%',
         const Rect.fromLTWH(34, 111, 132, 57),
         39,
         color('levelColor'),
@@ -216,7 +235,7 @@ class _PanelPainter extends CustomPainter {
       final x = ring ? 207.0 : 26.0, width = ring ? 367.0 : 548.0;
       label(
         canvas,
-        demoPower,
+        '${demoWatts.toStringAsFixed(1)} W',
         Rect.fromLTWH(x, 82, width, 116),
         ring
             ? 72
@@ -232,7 +251,7 @@ class _PanelPainter extends CustomPainter {
       'voltage': '4.11 V',
       'peak': '${(66.3 * multiplier).toStringAsFixed(1)} W',
       'average': '${(31.1 * multiplier).toStringAsFixed(1)} W',
-      'temperature': temperatureAlert ? '46.2 °C' : '37.0 °C',
+      'temperature': '${sample.temperature.toStringAsFixed(1)} °C',
       'elapsed': '10:55',
       'eta': '21 ${t('panel_minutes')}',
     };

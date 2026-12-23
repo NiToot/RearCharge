@@ -12,7 +12,7 @@ public final class RearChargeChartTest {
     private static RearChargeSession.Snapshot snapshot(long now, long start, double... watts) {
         List<RearChargeSession.Sample> samples = new ArrayList<>();
         for (int i = 0; i < watts.length; i++)
-            samples.add(new RearChargeSession.Sample(now - (watts.length - 1 - i) * 1000L, watts[i]));
+            samples.add(new RearChargeSession.Sample(now - (watts.length - 1 - i) * 1000L, watts[i], 1));
         return new RearChargeSession.Snapshot(now, now - start,
                 watts.length == 0 ? Double.NaN : watts[watts.length - 1],
                 50, 37, 7.62, 4.11, 66.3, "charging", samples, -1, "unavailable", "test");
@@ -81,8 +81,8 @@ public final class RearChargeChartTest {
         frame = chart.update(stale, 1);
         check(!frame.latestFresh && frame.points.size() == 2, "stale history remains visible without a live marker");
         List<RearChargeSession.Sample> gaps = List.of(
-                new RearChargeSession.Sample(-1, 999), new RearChargeSession.Sample(110000, 30),
-                new RearChargeSession.Sample(115000, 31), new RearChargeSession.Sample(120001, 999));
+                new RearChargeSession.Sample(-1, 999, 1), new RearChargeSession.Sample(110000, 30, 1),
+                new RearChargeSession.Sample(115000, 31, 1), new RearChargeSession.Sample(120001, 999, 1));
         frame = chart.update(new RearChargeSession.Snapshot(120000, 120000, 31, 50, 37, 8, 4, 66, "charging", gaps, -1, "unavailable", "test"), 1);
         check(frame.points.size() == 2 && !frame.points.get(1).connect, "old/future samples are excluded and a 5 s gap is not joined");
         check(frame.upper < 50, "excluded samples cannot distort the scale");

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="rear_charge_app_name">背屏充电</string>
+    <string name="rear_module_description">RearCharge 内置背屏控制模块。作用域仅勾选「背屏中心」，重启后在应用内选择 LSPosed。</string>
     <string name="charge_power_label">电池功率</string>
     <string name="charge_level_label">电量</string>
     <string name="charge_temperature_label">电池温度</string>

@@ -42,6 +42,20 @@ flutter build apk --release --split-per-abi --target-platform android-arm64 --no
 
 这是可公开核对的证书指纹，不是私钥。自行使用其他证书构建的 APK，不能直接覆盖这份发布包。
 
+## 1.3.8 中文安装包
+
+主程序直接编译 `android/lsp/src/main/java`，并打包 `META-INF/xposed`。LSPosed 运行环境由用户提供，项目中的 API JAR 只参与编译。发布时只构建 `:app`，不要附带旧版独立模块。
+
+1.3.8 正式包保留了完整的 Material Icons 字体。若要复核该包的资源，请在上面的 Flutter 构建命令中追加 `--no-tree-shake-icons`。本地构建路径、签名等因素可能导致二进制差异。下载包的校验值见发布页附件 `RearCharge-1.3.8-checks.txt`。
+
+在 Windows 上完成 arm64 发布签名构建后，用 PowerShell 7 运行以下命令，将路径替换为本地的 Shizuku 13.6.0 原包。
+
+```powershell
+./scripts/Package-Release.ps1 -ShizukuApk 'D:\packages\Shizuku-13.6.0.apk'
+```
+
+脚本核对主程序的包名、版本、架构、签名、模块入口文件以及 Shizuku 原包的 SHA-256。它在 `build/delivery/` 新建目录，从同一份「中文安装包」生成 ZIP，并逐项比对文件名和哈希。交付前将旧包归档到分发目录之外，整组使用脚本输出的文件夹和 ZIP。安装步骤见[背屏控制方式](RearCharge-1.3.8-背屏控制方式.md)。
+
 ## README 预览图
 
 图片由 Flutter 测试绘制，内容是演示数据。设置 `CAPTURE_CHARGE_PREVIEWS=1` 后运行：

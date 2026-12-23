@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'charge_panel_settings_page.dart';
 import 'charge_support_sheet.dart';
+import 'rear_control.dart';
+import 'rear_control_card.dart';
+import 'rear_countdown_sheet.dart';
 import 'temperature_settings_page.dart';
 import 'l10n/app_localizations.dart';
 
@@ -20,10 +23,14 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
       _cyan = Color(0xFF8BE9FD),
       _muted = Color(0xFFA4A9BD);
   Timer? _timer;
+  String? _versionName;
   Map<String, Object?> _data = {};
-  bool _enabled = true, _alwaysOn = true, _shizuku = false;
+  final _control = RearControl(_channel);
+  bool _enabled = true, _alwaysOn = true;
   bool _coverPauseEnabled = false, _coverPauseSupported = true;
   int _countdownMinutes = 10;
+  // null when disconnected, -1 when idle, otherwise the service's remaining ms.
+  final _countdown = ValueNotifier<int?>(null);
   bool _busy = true, _reading = false, _active = true, _readError = false;
   int _generation = 0;
   String get rearStatus => switch (_data['rearDisplayStatus']) {
@@ -38,7 +45,9 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
       '等待解锁主屏后恢复',
       'Waiting for the main screen to unlock',
     ),
-    'waiting_shizuku' => tr('等待 Shizuku 连接', 'Waiting for Shizuku'),
+    'waiting_shizuku' || 'waiting_control' => AppLocalizations.of(
+      context,
+    ).translate('control_waiting'),
     'other_app' => tr('背屏正被其他应用使用', 'Another app is using the rear display'),
     'service_stopped' => tr(
       '充电服务未启动，请重试',
@@ -81,25 +90,32 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
           '背屏因遮挡已暂停': '背屏因遮擋已暫停',
           '倒计时已结束，背屏充电页已关闭': '倒數計時已結束，背屏充電頁已關閉',
           '定时关闭': '定時關閉',
-          '插电后可设置': '插電後可設定',
+          '插电后可开始计时': '插電後可開始計時',
+          '默认': '預設',
+          '默认时长': '預設時長',
+          '设为默认': '設為預設',
+          '常用时长': '常用時長',
+          '自定义': '自訂',
+          '关闭背屏的倒计时': '關閉背屏的倒數計時',
+          '请输入大于 0 的整数分钟': '請輸入大於 0 的整數分鐘',
+          '仅本次充电生效。到期后移开遮挡也不会再次亮屏。': '僅本次充電生效。到期後移開遮擋也不會再次亮屏。',
           '未设置': '未設定',
           '倒计时已结束': '倒數計時已結束',
           '剩余': '剩餘',
-          '时长（分钟）': '時長（分鐘）',
           '减少一分钟': '減少一分鐘',
           '增加一分钟': '增加一分鐘',
           '开始计时': '開始計時',
+          '重新计时': '重新計時',
           '取消定时': '取消定時',
           '关闭时间选择': '關閉時間選擇',
           '背屏外观': '背屏外觀',
           '布局与 RGB 自定义': '版面與 RGB 自訂',
-          'Shizuku 已授权': 'Shizuku 已授權',
-          '授权 / 重新检查': '授權 / 重新檢查',
-          '背屏控制需要 Shizuku': '背屏控制需要 Shizuku',
-          '授权有效，背屏自动显示由上方开关控制。': '授權有效，背屏自動顯示由上方開關控制。',
-          '先启动 Shizuku，再授权本应用。前屏电池数据可直接查看。':
-              '先啟動 Shizuku，再授權此應用程式。前屏電池資料可直接查看。',
-          '请先在 Shizuku 中启动服务，再回来授权': '請先在 Shizuku 中啟動服務，再回來授權',
+          '背屏充电页已显示': '背屏充電頁已顯示',
+          '正在确认背屏显示…': '正在確認背屏顯示…',
+          '等待解锁主屏后恢复': '等待解鎖主屏後恢復',
+          '背屏正被其他应用使用': '背屏正被其他應用程式使用',
+          '背屏已准备，等待充电': '背屏已準備，等待充電',
+          '请解锁主屏并打开一次应用': '請解鎖主屏並開啟一次應用程式',
           '充电服务未启动，请重试': '充電服務未啟動，請重試',
           '设置失败，请重试': '設定失敗，請重試',
           '暂时无法读取，点击重试': '暫時無法讀取，點擊重試',
@@ -117,7 +133,7 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onShizukuPermissionChanged' && _active) {
+      if (call.method == 'onControlChanged' && _active) {
         await _refresh();
       }
     });
@@ -130,18 +146,24 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
         'getChargingControls',
       );
       if (!mounted) return;
+      _versionName = settings?['versionName'] as String?;
       _enabled = settings?['enabled'] != false;
       _alwaysOn = settings?['alwaysOn'] != false;
       _coverPauseEnabled = settings?['coverPauseEnabled'] == true;
       _coverPauseSupported = settings?['coverPauseSupported'] != false;
-      _countdownMinutes = settings?['countdownMinutes'] as int? ?? 10;
+      final savedMinutes = settings?['countdownMinutes'];
+      if (savedMinutes is int &&
+          savedMinutes > 0 &&
+          savedMinutes <= 0x7fffffff) {
+        _countdownMinutes = savedMinutes;
+      }
       final started = await _channel.invokeMethod<bool>(
         'toggleChargingService',
         {'enabled': _enabled},
       );
       if (started != true) throw StateError('Service unavailable');
       if (!mounted) return;
-      await _channel.invokeMethod<void>('requestNotificationPermission');
+      await _channel.invokeMethod<bool>('requestNotificationPermission');
     } catch (_) {
       if (mounted) {
         _message(tr('充电服务未启动，请重试', 'Charging service could not start. Retry.'));
@@ -165,30 +187,26 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
     if (_reading || !_active || !mounted) return;
     _reading = true;
     final generation = _generation;
+    unawaited(_control.refresh());
     try {
       final data = await _channel
           .invokeMapMethod<String, Object?>('getBatteryDashboard')
           .timeout(const Duration(seconds: 4));
-      var granted = false;
-      try {
-        granted =
-            await _channel
-                .invokeMethod<bool>('checkShizuku')
-                .timeout(const Duration(seconds: 2)) ==
-            true;
-      } catch (_) {}
       if (!mounted || !_active || generation != _generation) return;
       setState(() {
         _data = data ?? {};
-        _shizuku = granted;
         _readError = data == null;
       });
+      _countdown.value = _data['connected'] == true
+          ? (_data['rearCountdownRemainingMs'] as int? ?? -1)
+          : null;
     } catch (_) {
       if (mounted && _active && generation == _generation) {
         setState(() {
           _data = {};
           _readError = true;
         });
+        _countdown.value = null;
       }
     } finally {
       _reading = false;
@@ -207,6 +225,8 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
   void dispose() {
     _generation++;
     _timer?.cancel();
+    _countdown.dispose();
+    _control.dispose();
     _channel.setMethodCallHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -233,48 +253,63 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
     }
   }
 
-  int get _countdownRemainingMs =>
-      _data['rearCountdownRemainingMs'] as int? ?? -1;
-
   String get _countdownSummary {
-    if (_data['connected'] != true) {
-      return tr('插电后可设置', 'Connect power to set a timer');
+    final remaining = _countdown.value;
+    if (remaining == null) {
+      return tr('插电后可开始计时', 'Connect power to start');
     }
-    final remaining = _countdownRemainingMs;
     if (remaining < 0) return tr('未设置', 'Off');
     if (remaining == 0) return tr('倒计时已结束', 'Countdown ended');
-    final minutes = (remaining + 59999) ~/ 60000;
-    return '${tr('剩余', 'Remaining')} $minutes ${tr('分钟', 'min')}';
+    final seconds = (remaining + 999) ~/ 1000;
+    final minutes = seconds ~/ 60;
+    final duration = seconds % 60 == 0
+        ? '$minutes ${tr('分钟', 'min')}'
+        : '${minutes.toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
+    return '${tr('剩余', 'Remaining')} $duration';
+  }
+
+  Future<bool> _setCountdownDefault(int minutes) async {
+    final saved = await _channel.invokeMethod<bool>('setRearCountdownDefault', {
+      'minutes': minutes,
+    });
+    if (saved != true || !mounted) return false;
+    setState(() => _countdownMinutes = minutes);
+    return true;
   }
 
   Future<void> _editCountdown() async {
-    final selection = await showDialog<int>(
+    final selection = await showModalBottomSheet<int>(
       context: context,
-      builder: (_) => _RearCountdownDialog(
-        minutes: _countdownMinutes,
-        hasCountdown: _countdownRemainingMs >= 0,
-        tr: tr,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 560),
+      backgroundColor: const Color(0xFF1B1C26),
+      builder: (_) => ValueListenableBuilder<int?>(
+        valueListenable: _countdown,
+        builder: (context, remaining, _) => RearCountdownSheet(
+          defaultMinutes: _countdownMinutes,
+          connected: remaining != null,
+          hasCountdown: remaining != null && remaining >= 0,
+          summary: _countdownSummary,
+          saveDefault: _setCountdownDefault,
+          tr: tr,
+        ),
       ),
     );
     if (!mounted || selection == null) return;
-    final minutes = selection == 0 ? null : selection;
-    await _saveControl('setRearCountdown', {'minutes': minutes}, () {
-      if (minutes != null) _countdownMinutes = minutes;
-    });
+    await _saveControl('setRearCountdown', {
+      'minutes': selection == 0 ? null : selection,
+    }, () {});
   }
 
-  Future<void> _authorize() async {
+  Future<void> _controlAction(String action) async {
     try {
-      await _channel.invokeMethod<void>('requestShizukuPermission');
+      await _channel.invokeMethod<void>(action);
       await _refresh();
     } catch (_) {
       if (mounted) {
-        _message(
-          tr(
-            '请先在 Shizuku 中启动服务，再回来授权',
-            'Start Shizuku, then return to authorize.',
-          ),
-        );
+        _message(tr('设置失败，请重试', 'Could not complete this action. Try again.'));
       }
     }
   }
@@ -360,7 +395,7 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
         context: context,
         builder: (dialogContext) => AboutDialog(
           applicationName: tr('背屏充电', 'Rear Charge'),
-          applicationVersion: '1.3.7',
+          applicationVersion: _versionName,
           applicationIcon: Image.asset(
             'assets/rear_charge_icon.png',
             width: 64,
@@ -693,9 +728,18 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
                         key: const ValueKey('rear-countdown'),
                         contentPadding: EdgeInsets.zero,
                         title: Text(tr('定时关闭', 'Turn off after a delay')),
-                        subtitle: Text(_countdownSummary),
+                        subtitle: Wrap(
+                          spacing: 12,
+                          alignment: WrapAlignment.spaceBetween,
+                          children: [
+                            Text(_countdownSummary),
+                            Text(
+                              "${tr('默认', 'Default')} $_countdownMinutes ${tr('分钟', 'min')}",
+                            ),
+                          ],
+                        ),
                         trailing: const Icon(Icons.chevron_right),
-                        enabled: !_busy && _data['connected'] == true,
+                        enabled: !_busy,
                         onTap: _editCountdown,
                       ),
                       const Divider(height: 24),
@@ -750,89 +794,11 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
                 ),
                 const SizedBox(height: 14),
                 _card(
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            _shizuku ? Icons.verified_outlined : Icons.link_off,
-                            color: _shizuku ? _green : _purple,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              _shizuku
-                                  ? tr('Shizuku 已授权', 'Shizuku authorized')
-                                  : tr(
-                                      '背屏控制需要 Shizuku',
-                                      'Shizuku is needed for rear control',
-                                    ),
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        _shizuku
-                            ? tr(
-                                '授权有效，背屏自动显示由上方开关控制。',
-                                'Authorized. Use the switch above to enable rear display.',
-                              )
-                            : tr(
-                                '先启动 Shizuku，再授权本应用。前屏电池数据可直接查看。',
-                                'Start Shizuku and authorize this app. Battery readings work without it.',
-                              ),
-                        style: const TextStyle(color: _muted, height: 1.5),
-                      ),
-                      if (!_shizuku)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 12),
-                          child: FilledButton(
-                            onPressed: _authorize,
-                            child: Text(tr('授权 / 重新检查', 'Authorize / retry')),
-                          ),
-                        ),
-                      if (_shizuku) ...[
-                        const SizedBox(height: 10),
-                        Text(rearStatus, style: const TextStyle(color: _cyan)),
-                        const SizedBox(height: 8),
-                        Text(
-                          tr(
-                            'HyperOS 设置：允许锁屏显示、后台弹出界面和自启动，电量策略设为无限制。重启或清理后台后，请解锁并打开一次应用。',
-                            'HyperOS: allow lock-screen display, background pop-ups and autostart; set battery use to unrestricted. After a restart or task removal, unlock and open the app once.',
-                          ),
-                          style: const TextStyle(color: _muted, height: 1.5),
-                        ),
-                        Wrap(
-                          spacing: 12,
-                          children: [
-                            TextButton(
-                              onPressed: () async {
-                                await _channel.invokeMethod<void>(
-                                  'openAppSettings',
-                                );
-                              },
-                              child: Text(
-                                tr('应用权限与后台设置', 'App permissions & background'),
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: () async {
-                                await _channel.invokeMethod<void>(
-                                  'retryRearDisplay',
-                                );
-                                await _refresh();
-                              },
-                              child: Text(tr('重新检查背屏', 'Retry rear display')),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
+                  RearControlCard(
+                    control: _control,
+                    rearStatus: rearStatus,
+                    onOpenSettings: () => _controlAction('openAppSettings'),
+                    onRetry: () => _controlAction('retryRearDisplay'),
                   ),
                 ),
                 const SizedBox(height: 20),
@@ -852,120 +818,6 @@ class _ChargeDashboardPageState extends State<ChargeDashboardPage>
           ),
         ),
       ),
-    );
-  }
-}
-
-class _RearCountdownDialog extends StatefulWidget {
-  const _RearCountdownDialog({
-    required this.minutes,
-    required this.hasCountdown,
-    required this.tr,
-  });
-
-  final int minutes;
-  final bool hasCountdown;
-  final String Function(String, String) tr;
-
-  @override
-  State<_RearCountdownDialog> createState() => _RearCountdownDialogState();
-}
-
-class _RearCountdownDialogState extends State<_RearCountdownDialog> {
-  static const _maxMinutes = 0x7fffffff;
-  late final _input = TextEditingController(text: '${widget.minutes}');
-
-  int? get _minutes {
-    final amount = int.tryParse(_input.text);
-    return amount != null && amount > 0 && amount <= _maxMinutes
-        ? amount
-        : null;
-  }
-
-  void _step(int delta) {
-    final value = ((_minutes ?? 0) + delta).clamp(1, _maxMinutes);
-    final text = value.toString();
-    setState(() {
-      _input.value = TextEditingValue(
-        text: text,
-        selection: TextSelection.collapsed(offset: text.length),
-      );
-    });
-  }
-
-  void _confirm() {
-    final minutes = _minutes;
-    if (minutes != null) Navigator.of(context).pop(minutes);
-  }
-
-  @override
-  void dispose() {
-    _input.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tr = widget.tr;
-    final minutes = _minutes;
-    return AlertDialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      title: Row(
-        children: [
-          Expanded(child: Text(tr('定时关闭', 'Turn off after a delay'))),
-          IconButton(
-            tooltip: tr('关闭时间选择', 'Close time picker'),
-            icon: const Icon(Icons.close),
-            onPressed: () => Navigator.of(context).pop(),
-          ),
-        ],
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(tr('时长（分钟）', 'Duration (minutes)')),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              IconButton(
-                tooltip: tr('减少一分钟', 'Subtract one minute'),
-                onPressed: (minutes ?? 0) > 1 ? () => _step(-1) : null,
-                icon: const Icon(Icons.remove),
-              ),
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('rear-countdown-minutes'),
-                  controller: _input,
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  inputFormatters: [
-                    FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(10),
-                  ],
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-              IconButton(
-                tooltip: tr('增加一分钟', 'Add one minute'),
-                onPressed: minutes == _maxMinutes ? null : () => _step(1),
-                icon: const Icon(Icons.add),
-              ),
-            ],
-          ),
-        ],
-      ),
-      actions: [
-        if (widget.hasCountdown)
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(0),
-            child: Text(tr('取消定时', 'Cancel countdown')),
-          ),
-        FilledButton(
-          onPressed: minutes == null ? null : _confirm,
-          child: Text(tr('开始计时', 'Start countdown')),
-        ),
-      ],
     );
   }
 }

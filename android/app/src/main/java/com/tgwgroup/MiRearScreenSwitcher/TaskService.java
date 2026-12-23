@@ -8,6 +8,8 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.InputEvent;
 import android.view.KeyEvent;
+import android.view.WindowManager;
+import com.tgwgroup.rearcharge.bridge.RearEditorGestureFlags;
 import androidx.annotation.Keep;
 import java.io.File;
 import java.lang.reflect.Method;
@@ -18,7 +20,7 @@ import java.util.regex.Pattern;
 public class TaskService extends ITaskService.Stub {
     private static final String TAG = "TaskService";
     private static final String PACKAGE = BuildConfig.APPLICATION_ID;
-    private static final String LAUNCHER = "com.xiaomi.subscreencenter";
+    private static final String LAUNCHER = TaskSnapshot.REAR_LAUNCHER;
     private final FrameworkTasks framework;
     private final HandlerThread events = new HandlerThread("MRSS-task-events");
     private final Handler eventHandler;
@@ -42,14 +44,24 @@ public class TaskService extends ITaskService.Stub {
         eventHandler = new Handler(events.getLooper());
     }
 
+    @Override public WindowManager.LayoutParams newEditorPanel() {
+        WindowManager.LayoutParams panel = new WindowManager.LayoutParams();
+        return RearEditorGestureFlags.enable(panel) ? panel : null;
+    }
+
     @Override public void destroy() {
+        close();
+        System.exit(0);
+    }
+
+    // A bound RootService owns its process lifetime. Only the Shizuku entry exits.
+    void close() {
         synchronized (this) { if (recording != null) recording.stop(); }
         if (rearPower != null) rearPower.close();
         observers.kill();
         if (framework != null) try { framework.stopObserving(); } catch (Exception ignored) { }
         eventHandler.removeCallbacksAndMessages(null);
         events.quitSafely();
-        System.exit(0);
     }
 
     private TaskSnapshot snapshot() throws RemoteException {
@@ -192,8 +204,22 @@ public class TaskService extends ITaskService.Stub {
         }
     }
 
+    /** Display 1 on a different device may be a projector or a virtual display. */
+    @Override public boolean isBuiltInRearDisplay() {
+        try {
+            Class<?> api = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object manager = api.getMethod("getInstance").invoke(null);
+            Object info = api.getMethod("getDisplayInfo", int.class).invoke(manager, 1);
+            return info != null && info.getClass().getField("type").getInt(info)
+                    == android.view.Display.class.getField("TYPE_INTERNAL").getInt(null);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Log.w(TAG, "Could not verify built-in rear display", e);
+            return false;
+        }
+    }
+
     @Override public boolean wakeDisplay(int displayId) {
-        if (displayId < 0) return false;
+        if (displayId < 0 || (displayId == 1 && !isBuiltInRearDisplay())) return false;
         try {
             Class<?> managerClass = Class.forName("android.hardware.input.InputManager");
             Object manager = managerClass.getMethod("getInstance").invoke(null);
@@ -214,7 +240,7 @@ public class TaskService extends ITaskService.Stub {
     }
 
     @Override public boolean setRearScreenWakeLock(android.os.IBinder owner, boolean enabled) {
-        return rearPower != null && rearPower.setHeld(owner, enabled);
+        return rearPower != null && (!enabled || isBuiltInRearDisplay()) && rearPower.setHeld(owner, enabled);
     }
 
     @Override public int getRearInteractiveState() {
@@ -287,7 +313,7 @@ public class TaskService extends ITaskService.Stub {
         return recording != null && recording.path.equals(path) && recording.stop();
     }
     @Override public boolean launchRearActivity(String component, android.os.Bundle extras) {
-        if (component == null || extras == null) return false;
+        if (component == null || extras == null || !isBuiltInRearDisplay()) return false;
         boolean charging = component.equals(PACKAGE + "/" + RearScreenChargingActivity.class.getName());
         if (!charging
                 && !component.equals(PACKAGE + "/" + RearScreenNotificationActivity.class.getName())) return false;
@@ -300,8 +326,12 @@ public class TaskService extends ITaskService.Stub {
             arguments.append(flag).append(CommandRunner.quote(key)).append(' ').append(CommandRunner.quote(String.valueOf(value)));
         }
         try {
-            if (charging && framework != null) {
-                TaskSnapshot.Task existing = snapshot().reusableRearTask(component);
+            if (charging) {
+                TaskSnapshot rear = snapshot();
+                TaskSnapshot.Task foreground = rear.foreground(1);
+                if (!TaskSnapshot.canShowRearCharging(PACKAGE, foreground == null ? null : foreground.identity()))
+                    return false;
+                TaskSnapshot.Task existing = framework == null ? null : rear.reusableRearTask(component);
                 if (existing != null) {
                     // A parked task can resume without a new Activity start. HyperOS denies
                     // new rear Activity starts while locked, even for shell callers.

@@ -29,6 +29,8 @@ void main() {
         return {'enabled': true, 'alwaysOn': true};
       case 'getBatteryDashboard':
         return reading;
+      case 'getControlState':
+        return {'mode': 'shizuku', 'authorized': true, 'connected': true};
       case 'getChargePanelSettings':
         return <String, Object?>{};
       default:
@@ -131,6 +133,151 @@ void main() {
       {'minutes': null},
     );
     expect(find.text('未设置'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets(
+    'timer presets, editable minutes and saved default are independent',
+    (tester) async {
+      var connected = false;
+      var remaining = -1;
+      var defaultMinutes = 15;
+      var failSave = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'getChargingControls') {
+              return {'enabled': true, 'countdownMinutes': defaultMinutes};
+            }
+            if (call.method == 'getBatteryDashboard') {
+              return {
+                ...reading,
+                'connected': connected,
+                'rearCountdownRemainingMs': remaining,
+              };
+            }
+            if (call.method == 'setRearCountdownDefault') {
+              calls.add(call);
+              if (failSave) return false;
+              defaultMinutes = (call.arguments as Map)['minutes'] as int;
+              return true;
+            }
+            if (call.method == 'setRearCountdown') {
+              calls.add(call);
+              final n = (call.arguments as Map)['minutes'] as int?;
+              remaining = n == null ? -1 : n * 60000;
+              return true;
+            }
+            return reply(call);
+          });
+      await tester.pumpWidget(const RearChargeApp(locale: Locale('zh', 'CN')));
+      await tester.pumpAndSettle();
+      final timer = find.byKey(const ValueKey('rear-countdown'));
+      final input = find.byKey(const ValueKey('rear-countdown-minutes'));
+      final start = find.byKey(const ValueKey('countdown-start'));
+      final save = find.byKey(const ValueKey('countdown-set-default'));
+      final presets = find.byKey(const ValueKey('countdown-presets'));
+      String value() => tester.widget<TextField>(input).controller!.text;
+      Future<void> tap(Finder f) async {
+        await tester.ensureVisible(f);
+        await tester.pumpAndSettle();
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.scrollUntilVisible(timer, 250);
+      await tap(timer);
+      expect(value(), '15');
+      expect(tester.widget<FilledButton>(start).onPressed, isNull);
+      expect(find.text('自定义'), findsNothing);
+      await tap(presets);
+      for (final n in [5, 10, 15, 20, 30, 45, 60]) {
+        expect(find.byKey(ValueKey('countdown-preset-$n')), findsOneWidget);
+      }
+      await tap(find.byKey(const ValueKey('countdown-preset-20')));
+      expect(value(), '20');
+      expect(find.text('自定义'), findsNothing);
+      await tap(presets);
+      await tap(find.text('自定义'));
+      expect(tester.testTextInput.isVisible, isTrue);
+      for (final invalid in ['0', '-1', '1.5', '2147483648', '']) {
+        await tester.enterText(input, invalid);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextButton>(save).onPressed, isNull);
+        expect(find.text('请输入大于 0 的整数分钟'), findsOneWidget);
+      }
+      await tester.enterText(input, '17');
+      await tester.pumpAndSettle();
+      await tap(save);
+      expect(find.text('设置失败，请重试'), findsOneWidget);
+      expect(defaultMinutes, 15);
+      expect(value(), '17');
+      failSave = false;
+      await tap(save);
+      expect(defaultMinutes, 17);
+      expect(find.text('默认时长 · 17 分钟'), findsOneWidget);
+      expect(calls.where((c) => c.method == 'setRearCountdown'), isEmpty);
+      expect(tester.widget<FilledButton>(start).onPressed, isNull);
+      connected = true;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      await tap(find.byTooltip('增加一分钟'));
+      expect(value(), '18');
+      await tap(start);
+      expect(remaining, 18 * 60000);
+      await tap(timer);
+      expect(value(), '17');
+      expect(find.text('重新计时'), findsOneWidget);
+      await tap(find.byTooltip('减少一分钟'));
+      await tap(save);
+      expect(defaultMinutes, 16);
+      expect(remaining, 18 * 60000);
+      await tap(start);
+      expect(remaining, 16 * 60000);
+      await tap(timer);
+      await tap(find.text('取消定时'));
+      expect(remaining, -1);
+      expect(defaultMinutes, 16);
+      expect(tester.takeException(), isNull);
+      await close(tester);
+    },
+  );
+
+  testWidgets('countdown fits above the keyboard with large text', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 600);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'getBatteryDashboard') {
+            return {...reading, 'rearCountdownRemainingMs': 60000};
+          }
+          return reply(call);
+        });
+    await tester.pumpWidget(const RearChargeApp(locale: Locale('en')));
+    await tester.pumpAndSettle();
+    final countdown = find.byKey(const ValueKey('rear-countdown'));
+    await tester.scrollUntilVisible(countdown, 250);
+    await tester.pumpAndSettle();
+    await tester.tap(countdown);
+    await tester.pumpAndSettle();
+    await tester.showKeyboard(
+      find.byKey(const ValueKey('rear-countdown-minutes')),
+    );
+    tester.view.viewInsets = const FakeViewPadding(bottom: 305);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    for (final action in ['Cancel countdown', 'Restart countdown']) {
+      final button = find.text(action);
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      expect(button.hitTestable(), findsOneWidget);
+    }
     await close(tester);
   });
 

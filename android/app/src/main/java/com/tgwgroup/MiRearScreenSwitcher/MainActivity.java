@@ -14,29 +14,28 @@ import androidx.core.content.ContextCompat;
 import io.flutter.embedding.android.FlutterActivity;
 import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.plugin.common.MethodChannel;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import rikka.shizuku.Shizuku;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 
 public class MainActivity extends FlutterActivity {
+    private static final int NOTIFICATION_PERMISSION_REQUEST = 1001;
+    private static final Executor SETTINGS_WRITER = Executors.newSingleThreadExecutor();
     private MethodChannel channel;
+    private RearCameraAlignment editingAlignment;
+    private final List<MethodChannel.Result> notificationPermissionRequests = new ArrayList<>();
     private final SupportCodeSaver supportCodeSaver = new SupportCodeSaver(this);
-    private final Shizuku.OnBinderReceivedListener received = this::permissionChanged;
-    private final Shizuku.OnBinderDeadListener dead = this::permissionChanged;
-    private final Shizuku.OnRequestPermissionResultListener permission = (code, result) -> permissionChanged();
-    private boolean authorized() {
-        try { return Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED; }
-        catch (RuntimeException e) { return false; }
-    }
-    private void permissionChanged() {
-        runOnUiThread(() -> { if (channel != null) channel.invokeMethod("onShizukuPermissionChanged", authorized()); });
-    }
+    private final RearControlClient.Listener controlListener = control -> {
+        if (channel != null) channel.invokeMethod("onControlChanged", control != null);
+    };
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         supportCodeSaver.restoreState(state);
-        Shizuku.addBinderReceivedListenerSticky(received);
-        Shizuku.addBinderDeadListener(dead);
-        Shizuku.addRequestPermissionResultListener(permission);
+        RearControlClient.bind(this, controlListener);
         // Removed MRSS utility services must not survive a configuration restored from an older release.
         getSharedPreferences("mrss_settings", MODE_PRIVATE).edit()
                 .putBoolean("always_wakeup_enabled", false).putBoolean("notification_service_enabled", false).apply();
@@ -44,10 +43,15 @@ public class MainActivity extends FlutterActivity {
         stopService(new Intent(this, NotificationService.class));
         stopService(new Intent(this, RearScreenKeeperService.class));
     }
+    @Override protected void onStop() {
+        if (editingAlignment != null) RearScreenChargingActivity.previewAlignment(null);
+        super.onStop();
+    }
     @Override public void onDestroy() {
-        Shizuku.removeBinderReceivedListener(received);
-        Shizuku.removeBinderDeadListener(dead);
-        Shizuku.removeRequestPermissionResultListener(permission);
+        RearAlignmentSession.ownerDestroyed(this);
+        if (editingAlignment != null) RearScreenChargingActivity.previewAlignment(null);
+        RearControlClient.unbind(controlListener);
+        finishNotificationPermission(false);
         if (channel != null) channel.setMethodCallHandler(null);
         channel = null;
         super.onDestroy();
@@ -60,6 +64,70 @@ public class MainActivity extends FlutterActivity {
         super.onActivityResult(requestCode, resultCode, data);
         supportCodeSaver.onActivityResult(requestCode, resultCode, data);
     }
+    private void requestNotificationPermission(MethodChannel.Result result) {
+        if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this,
+                Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            result.success(true);
+            return;
+        }
+        notificationPermissionRequests.add(result);
+        if (notificationPermissionRequests.size() != 1) return;
+        try {
+            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                    NOTIFICATION_PERMISSION_REQUEST);
+        } catch (RuntimeException error) {
+            notificationPermissionRequests.remove(result);
+            throw error;
+        }
+    }
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            finishNotificationPermission(grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        }
+    }
+    private void finishNotificationPermission(boolean granted) {
+        for (MethodChannel.Result result : notificationPermissionRequests) result.success(granted);
+        notificationPermissionRequests.clear();
+    }
+
+    // Serialize Apply operations across Activity recreation. Report success only
+    // after the preference file has been written, without blocking either display.
+    private void persist(SharedPreferences.Editor editor, MethodChannel.Result result) {
+        persist(editor::commit, result);
+    }
+
+    private void persist(BooleanSupplier commit, MethodChannel.Result result) {
+        SETTINGS_WRITER.execute(() -> {
+            try {
+                if (!commit.getAsBoolean()) throw new IllegalStateException("Could not save settings");
+            } catch (RuntimeException error) {
+                runOnUiThread(() -> result.error("CHARGE_ERROR", error.getMessage(), null));
+                return;
+            }
+            runOnUiThread(() -> result.success(true));
+        });
+    }
+
+    void saveAlignment(RearCameraAlignment panel, Object arguments, java.util.function.Consumer<Boolean> done) {
+        SharedPreferences prefs = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE);
+        SETTINGS_WRITER.execute(() -> {
+            boolean result;
+            try { result = panel.save(prefs, arguments); }
+            catch (RuntimeException error) {
+                android.util.Log.w("RearAlignment", "Unable to save alignment", error);
+                result = false;
+            }
+            boolean success = result;
+            runOnUiThread(() -> done.accept(success));
+        });
+    }
+
+    private void savePanel(Map<String, Object> values, MethodChannel.Result result) {
+        SharedPreferences prefs = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE);
+        persist(() -> RearPanelPreferences.save(prefs, values), result);
+    }
+
     @Override public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
         channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), "com.display.switcher/task");
@@ -67,24 +135,22 @@ public class MainActivity extends FlutterActivity {
             try {
                 SharedPreferences prefs = getSharedPreferences("mrss_settings", MODE_PRIVATE);
                 switch (call.method) {
-                    case "checkShizuku": result.success(authorized()); break;
-                    case "requestShizukuPermission":
-                        if (!Shizuku.pingBinder()) throw new IllegalStateException("Start Shizuku first");
-                        if (!authorized()) Shizuku.requestPermission(0); else permissionChanged();
-                        result.success(null); break;
+                    case "getControlState": result.success(RearControlClient.get(this).state()); break;
+                    case "selectControlMode":
+                        RearControlClient.get(this).select(call.argument("mode"), result::success); break;
                     case "requestNotificationPermission":
-                        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-                            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
-                        result.success(null); break;
+                        requestNotificationPermission(result); break;
                     case "getChargingControls": {
                         boolean legacy = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE).getBoolean("flutter.charging_animation_enabled", true);
                         result.success(Map.of(
+                                "versionName", BuildConfig.VERSION_NAME,
                                 "enabled", prefs.getBoolean("charging_animation_enabled", legacy),
                                 "alwaysOn", prefs.getBoolean("charging_always_on_enabled", true),
                                 "coverPauseEnabled", prefs.getBoolean(RearChargeDisplayControls.COVER_ENABLED_KEY, false),
                                 "coverPauseSupported", RearProximitySensor.find(
                                         (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE)) != null,
-                                "countdownMinutes", prefs.getInt("rear_countdown_minutes", 10)));
+                                "countdownMinutes", RearChargeSettings.storedCountdownMinutes(
+                                        prefs.getAll().get(RearChargeSettings.COUNTDOWN_MINUTES))));
                         break;
                     }
                     case "getTemperatureSettings":
@@ -116,12 +182,14 @@ public class MainActivity extends FlutterActivity {
                         Intent service = new Intent(this, ChargingService.class);
                         boolean previous = prefs.getBoolean("charging_animation_enabled", true);
                         prefs.edit().putBoolean("charging_animation_enabled", enabled).apply();
+                        if (enabled && !previous) service.putExtra("retryDisplay", true);
                         // The switch controls rear visibility, not the battery-monitoring session.
                         try { ContextCompat.startForegroundService(this, service); }
                         catch (RuntimeException error) {
                             prefs.edit().putBoolean("charging_animation_enabled", previous).apply();
                             throw error;
                         }
+                        if (previous && !enabled) ChargingService.onAutoDisplayDisabled();
                         result.success(true); break;
                     }
                     case "setChargingAlwaysOnEnabled": {
@@ -137,34 +205,76 @@ public class MainActivity extends FlutterActivity {
                         ChargingService.refreshCoverSetting();
                         result.success(true); break;
                     }
+                    case "setRearCountdownDefault": {
+                        int minutes = RearChargeSettings.countdownMinutes(call.argument("minutes"));
+                        persist(prefs.edit().putInt(RearChargeSettings.COUNTDOWN_MINUTES, minutes), result);
+                        break;
+                    }
                     case "setRearCountdown": {
                         Object minutes = call.argument("minutes");
-                        if (minutes != null && (!(minutes instanceof Integer) || (Integer) minutes <= 0)) {
-                            throw new IllegalArgumentException("Countdown must be a positive number of minutes");
-                        }
-                        ChargingService.setDisplayCountdown((Integer) minutes);
-                        if (minutes != null) prefs.edit().putInt("rear_countdown_minutes", (Integer) minutes).apply();
+                        ChargingService.setDisplayCountdown(minutes == null ? null : RearChargeSettings.countdownMinutes(minutes));
                         result.success(true); break;
                     }
                     case "saveSupportCode":
                         supportCodeSaver.save(call.arguments, result); break;
                     case "getChargePanelSettings": {
-                        Map<String, Object> settings = RearChargeSettings.fromStored(
-                                getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE).getAll());
-                        if (RearCameraRingGeometry.isXiaomi17Pro(Build.MODEL)) {
-                            settings.put("cameraRingGeometry", RearCameraRingGeometry.preview());
-                        }
+                        SharedPreferences panel = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE);
+                        Map<String, Object> settings = RearChargeSettings.fromStored(panel.getAll());
+                        settings.put("cameraRingGeometry", RearCameraAlignment.forDevice(this).current(panel));
                         result.success(settings); break;
                     }
-                    case "setChargePanelSettings": {
-                        Map<String, Object> values = RearChargeSettings.validate(call.arguments);
-                        SharedPreferences.Editor editor = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE).edit();
-                        for (Map.Entry<String, Object> entry : values.entrySet()) {
-                            if (entry.getValue() instanceof Boolean) editor.putBoolean(entry.getKey(), (Boolean) entry.getValue());
-                            else editor.putString(entry.getKey(), (String) entry.getValue());
+                    case "startRearAlignment":
+                        if (editingAlignment != null) {
+                            RearScreenChargingActivity.previewAlignment(null);
+                            editingAlignment = null;
                         }
-                        editor.apply(); result.success(true); break;
-                    }
+                        RearAlignmentSession.start(this, result, RearControlClient.get(this).connected());
+                        break;
+                    case "cancelRearAlignment":
+                        result.success(RearAlignmentSession.cancel(this));
+                        break;
+                    case "switchRearAlignmentToMain":
+                        RearAlignmentSession.switchToMain(this, result);
+                        break;
+                    case "getCameraAlignment":
+                        if (RearAlignmentSession.active()) {
+                            result.error("REAR_BUSY", "Rear alignment in progress", null);
+                            break;
+                        }
+                        editingAlignment = RearCameraAlignment.forDevice(this);
+                        result.success(editingAlignment.describe(
+                                getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE),
+                                RearScreenChargingActivity.canPreviewAlignment()));
+                        break;
+                    case "previewCameraAlignment":
+                        if (RearAlignmentSession.active()) { result.success(false); break; }
+                        if (editingAlignment == null) editingAlignment = RearCameraAlignment.forDevice(this);
+                        result.success(RearScreenChargingActivity.previewAlignment(
+                                RearCameraRingGeometry.validate(editingAlignment.defaults, call.arguments)));
+                        break;
+                    case "saveCameraAlignment":
+                        if (RearAlignmentSession.active()) { result.success(false); break; }
+                        saveAlignment(RearCameraAlignment.forDevice(this), call.arguments, saved -> {
+                            if (saved) {
+                                RearScreenChargingActivity.previewAlignment(null);
+                                editingAlignment = null;
+                            }
+                            result.success(saved);
+                        });
+                        break;
+                    case "cancelCameraAlignment":
+                        RearScreenChargingActivity.previewAlignment(null);
+                        editingAlignment = null;
+                        result.success(null);
+                        break;
+                    case "setChargePanelSettings":
+                        savePanel(RearChargeSettings.validateLayout(call.arguments), result); break;
+                    case "setRearWaterEffect":
+                        savePanel(RearChargeSettings.validateWaterEffect(call.arguments), result); break;
+                    case "setRearRingPalette":
+                        savePanel(RearChargeSettings.validateRingPalette(call.arguments), result); break;
+                    case "setRearRingsEnabled":
+                        savePanel(RearChargeSettings.validateRingsEnabled(call.arguments), result); break;
                     case "retryRearDisplay":
                         ContextCompat.startForegroundService(this, new Intent(this, ChargingService.class).putExtra("retryDisplay", true));
                         result.success(null); break;

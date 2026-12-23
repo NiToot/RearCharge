@@ -22,25 +22,50 @@ import android.os.*;
 import android.util.Log;
 import android.view.*;
 import android.widget.FrameLayout;
+import androidx.core.view.OneShotPreDrawListener;
 import java.util.Map;
 
 /** Reusable rear task. Parking hides the page without discarding its task identity. */
 public class RearScreenChargingActivity extends Activity {
     private static final String TAG = "RearScreenChargingActivity";
     private static RearScreenChargingActivity currentInstance;
+    // Preview is process-local. Never wake or launch a parked rear task for calibration.
+    private static Map<String, Integer> alignmentPreview;
+
+    static boolean canPreviewAlignment() {
+        return ChargingService.shouldDisplayCharging() && isSessionVisible(RearAnimationManager.getGeneration());
+    }
+
+    static boolean previewAlignment(Map<String, Integer> geometry) {
+        alignmentPreview = geometry;
+        RearScreenChargingActivity activity = currentInstance;
+        if (activity != null && activity.cameraRingsView != null) {
+            if (geometry != null && activity.chargingPageStarted) activity.transition.cancel();
+            activity.cameraRingsView.previewAlignment(geometry);
+        }
+        return geometry != null && canPreviewAlignment();
+    }
     private long animationSession = -1;
     private boolean contentInitialized, chargingPageStarted, receiverRegistered, activityStarted;
     private SharedPreferences panelPreferences, chargingPreferences;
+    private FrameLayout container;
     private RearChargePanelView panelView;
     private RearChargeWaterView waterView;
     private RearCameraRingsView cameraRingsView;
+    private RearAlignmentSession editorSession;
+    private RearAlignmentView editor;
+    private boolean editorInPanel;
+    private Runnable removeBackCallback;
+    private RearChargeTransition transition;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable activate = this::activateOrPark;
     private final SharedPreferences.OnSharedPreferenceChangeListener panelSettingsListener = (p,k) -> applyPanelSettings();
     private final Runnable sampleBattery = new Runnable() {
         @Override public void run() {
-            if (!chargingPageStarted || !ensureRearDisplay()) return;
+            // A queued sample can run between accepting an edit and drawing its first frame.
+            if (RearAlignmentSession.active() || !chargingPageStarted || !ensureRearDisplay()) return;
             ChargingService.refreshPowerConnection();
+            if (!chargingPageStarted) return; // Refresh may have started an unplug transition.
             if (!ChargingService.shouldDisplayCharging()) { park(); return; }
             refreshBatteryReadings();
             handler.postDelayed(this, 1000);
@@ -48,7 +73,7 @@ public class RearScreenChargingActivity extends Activity {
     };
     private final BroadcastReceiver finishReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (!ChargingService.shouldDisplayCharging()) park();
+            if (!RearAlignmentSession.active() && !ChargingService.shouldDisplayCharging()) park();
         }
     };
     static boolean isSessionVisible(long session) {
@@ -56,15 +81,182 @@ public class RearScreenChargingActivity extends Activity {
         return a != null && a.animationSession == session && a.chargingPageStarted
                 && !a.isFinishing() && !a.isDestroyed() && a.rearDisplay() != null
                 && a.rearDisplay().getDisplayId() == 1 && a.rearDisplay().getState() == Display.STATE_ON
-                && a.panelView != null && a.panelView.isShown();
+                && a.panelView != null && a.panelView.isShown() && a.panelView.getWindowVisibility() == View.VISIBLE;
     }
     static boolean isPrepared() {
         RearScreenChargingActivity a = currentInstance;
         return a != null && a.contentInitialized && !a.isFinishing() && !a.isDestroyed();
     }
-    static void parkCurrent() {
+    static boolean editorAttached(RearAlignmentSession session) {
         RearScreenChargingActivity a = currentInstance;
-        if (a != null) a.handler.post(() -> { if (!ChargingService.shouldDisplayCharging()) a.park(); });
+        return a != null && a.activityStarted && a.editorSession == session && a.editor != null
+                && !a.isFinishing() && !a.isDestroyed() && a.rearDisplay() != null
+                && a.rearDisplay().getDisplayId() == 1;
+    }
+
+    static boolean editorVisible(RearAlignmentSession session) {
+        RearScreenChargingActivity a = currentInstance;
+        return editorAttached(session) && a.editor.isShown() && a.editor.isLaidOut()
+                && a.editor.getWindowVisibility() == View.VISIBLE && a.rearDisplay().getState() == Display.STATE_ON;
+    }
+
+    static void updateEditor(RearAlignmentSession session) {
+        if (editorAttached(session)) currentInstance.refreshEditor();
+    }
+
+    private void refreshEditor() {
+        if (editorSession.update(editor)) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    // HyperOS checks the double-tap option on focus change. A child panel gives the
+    // editor its own focus lifetime and never changes the charging window's flags.
+    private void attachEditorPanel() {
+        if (editorInPanel || editor == null) return;
+        WindowManager.LayoutParams params = editorSession.editorPanel();
+        IBinder token = getWindow().getDecorView().getWindowToken();
+        if (params == null || token == null) return;
+        params.type = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
+        params.token = token;
+        params.width = params.height = WindowManager.LayoutParams.MATCH_PARENT;
+        params.flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN
+                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
+        if (Build.VERSION.SDK_INT >= 30) {
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            params.setFitInsetsTypes(0);
+        }
+        params.setTitle("RearCharge.RingEditor");
+        if (editor.getParent() == container) container.removeView(editor);
+        try {
+            getWindowManager().addView(editor, params);
+            editorInPanel = true;
+            Log.i(TAG, "Rear editor panel attached");
+        } catch (RuntimeException rejected) {
+            Log.w(TAG, "Rear editor using inline layout", rejected);
+        }
+    }
+
+    @android.annotation.TargetApi(33)
+    private void registerRearBack() {
+        android.window.OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+        android.window.OnBackInvokedCallback callback = this::handleRearBack;
+        dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        removeBackCallback = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+    }
+
+    private void showEditor(RearAlignmentSession session) {
+        if (editorSession == session) {
+            attachEditorPanel();
+            if (!editorInPanel && editor.getParent() == null) container.addView(editor);
+            refreshEditor();
+            return;
+        }
+        hideContent(true);
+        RearCameraAlignment panel = new RearCameraAlignment(rearDisplay());
+        editor = new RearAlignmentView(this, panel, session.draft, values -> {
+            if (currentInstance == this && editorSession == session) session.apply(values);
+        });
+        editorSession = session;
+        refreshEditor();
+        panelView.setVisibility(View.INVISIBLE);
+        cameraRingsView.setVisibility(View.INVISIBLE);
+        waterView.setVisibility(View.INVISIBLE);
+        attachEditorPanel();
+        if (!editorInPanel) container.addView(editor, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        container.setVisibility(View.VISIBLE);
+        OneShotPreDrawListener.add(editor, () -> {
+            if (editorVisible(session) && RearAlignmentSession.current() == session) RearAlignmentSession.screenChanged();
+        });
+    }
+
+    static void detachEditor(RearAlignmentSession session) {
+        RearScreenChargingActivity a = currentInstance;
+        if (a == null || a.editorSession != session) return;
+        a.removeEditor();
+    }
+
+    private void removeEditor() {
+        if (editor == null) return;
+        editor.stopInteraction();
+        container.setVisibility(View.INVISIBLE);
+        if (editorInPanel) {
+            editorInPanel = false;
+            getWindowManager().removeViewImmediate(editor);
+            Log.i(TAG, "Rear editor panel removed");
+        } else {
+            container.removeView(editor);
+        }
+        editor = null;
+        editorSession = null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        panelView.setVisibility(View.VISIBLE);
+        cameraRingsView.setVisibility(View.VISIBLE);
+        waterView.setVisibility(View.VISIBLE);
+        applyPanelSettings();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (RearAlignmentSession.active() && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (editor != null) editor.stopInteraction();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (!RearAlignmentSession.active()) return super.dispatchTouchEvent(event);
+        // Never route touches from the editor to the ordinary page, including between frames.
+        if (editor != null && editorSession == RearAlignmentSession.current()) super.dispatchTouchEvent(event);
+        return true;
+    }
+    static boolean awaitingPresentation() {
+        RearScreenChargingActivity a = currentInstance;
+        return a != null && a.chargingPageStarted && a.container.getAlpha() == 0f;
+    }
+
+    static void revealSession(long session, boolean animate) {
+        RearScreenChargingActivity a = currentInstance;
+        if (a == null || a.animationSession != session || !a.chargingPageStarted) return;
+        if (animate && alignmentPreview == null) {
+            Log.i(TAG, "Rear logo entrance session=" + session);
+            a.transition.enter();
+        }
+        a.container.setAlpha(1f);
+    }
+
+    static boolean exiting() {
+        RearScreenChargingActivity a = currentInstance;
+        return a != null && a.transition != null && a.transition.exiting();
+    }
+
+    static boolean cancelExitForReconnect() {
+        if (!exiting()) return false;
+        // Suppress the old pixels until a new proximity check permits showing data.
+        currentInstance.hideContent(false);
+        return true;
+    }
+
+    static void closeCurrent(long session, boolean animate) {
+        if (RearAlignmentSession.active()) return;
+        RearScreenChargingActivity a = currentInstance;
+        if (a == null || !a.contentInitialized || a.isFinishing() || a.isDestroyed()) return;
+        if (animate && exiting()) return;
+        if (animate && session >= 0 && a.activityStarted && isSessionVisible(session) && !awaitingPresentation()) {
+            a.chargingPageStarted = false;
+            a.handler.removeCallbacks(a.sampleBattery);
+            a.waterView.setActive(false);
+            Log.i(TAG, "Rear logo exit session=" + session);
+            a.transition.exit(() -> {
+                if (currentInstance == a && session == a.animationSession && !ChargingService.shouldDisplayCharging()) {
+                    a.park();
+                }
+                ChargingService.exitFinished();
+            });
+        } else if (!ChargingService.shouldDisplayCharging()) {
+            if (a.activityStarted) a.park();
+            else a.hideContent(true);
+        }
     }
     static void refreshCurrentSession() {
         RearScreenChargingActivity a = currentInstance;
@@ -78,6 +270,7 @@ public class RearScreenChargingActivity extends Activity {
         super.onCreate(state);
         if (rearDisplay() == null || rearDisplay().getDisplayId() != 1) { finish(); return; }
         currentInstance = this;
+        if (Build.VERSION.SDK_INT >= 33) registerRearBack();
         // A restored task may be the first component after process recreation.
         chargingPreferences = getSharedPreferences("mrss_settings", MODE_PRIVATE);
         if (chargingPreferences.getBoolean("charging_animation_enabled", true)) {
@@ -86,17 +279,18 @@ public class RearScreenChargingActivity extends Activity {
         }
         forceRearScreenDensityBeforeInflate();
         setContentView(R.layout.activity_rear_screen_charging);
-        View container = findViewById(R.id.charging_container);
+        container = findViewById(R.id.charging_container);
         container.setVisibility(View.INVISIBLE);
         panelView = findViewById(R.id.charging_panel);
         waterView = findViewById(R.id.charging_water_effect);
         cameraRingsView = findViewById(R.id.charging_camera_rings);
+        transition = new RearChargeTransition(container, panelView, waterView, cameraRingsView);
+        cameraRingsView.previewAlignment(alignmentPreview);
         container.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> applySafeArea(panelView,r-l,b-t));
         panelPreferences = getSharedPreferences(RearChargeSettings.PREFERENCES, MODE_PRIVATE);
         panelPreferences.registerOnSharedPreferenceChangeListener(panelSettingsListener);
         applyPanelSettings();
-        IntentFilter filter = new IntentFilter("com.tgwgroup.MiRearScreenSwitcher.FINISH_CHARGING_ANIMATION");
-        filter.addAction("com.tgwgroup.MiRearScreenSwitcher.INTERRUPT_CHARGING_ANIMATION");
+        IntentFilter filter = new IntentFilter("com.tgwgroup.MiRearScreenSwitcher.INTERRUPT_CHARGING_ANIMATION");
         androidx.core.content.ContextCompat.registerReceiver(this, finishReceiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
         receiverRegistered = contentInitialized = true;
     }
@@ -113,58 +307,94 @@ public class RearScreenChargingActivity extends Activity {
     }
     private void activateOrPark() {
         if (!activityStarted || !contentInitialized || isFinishing() || isDestroyed() || !ensureRearDisplay()) return;
+        RearAlignmentSession sessionEditor = RearAlignmentSession.current();
+        if (sessionEditor != null) {
+            showEditor(sessionEditor);
+            return;
+        }
         ChargingService.refreshPowerConnection();
-        if (!ChargingService.shouldDisplayCharging()) { park(); return; }
-        animationSession = RearAnimationManager.getGeneration();
+        if (!ChargingService.shouldDisplayCharging()) {
+            if (!transition.exiting()) park();
+            return;
+        }
+        long session = RearAnimationManager.getGeneration();
+        if (animationSession != session || !chargingPageStarted) {
+            transition.cancel();
+            // The window can be attached before the rear display has power.
+            // Keep the readings masked until the first frame has been staged.
+            container.setAlpha(0f);
+        }
+        animationSession = session;
         chargingPageStarted = true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(true);
-        findViewById(R.id.charging_container).setVisibility(View.VISIBLE);
+        container.setVisibility(View.VISIBLE);
         handler.removeCallbacks(sampleBattery);
         sampleBattery.run();
-        waterView.setActive(chargingPageStarted);
-        ChargingService.chargingPageActivated(animationSession);
+        if (!chargingPageStarted) return;
+        waterView.setActive(true);
+        if (isSessionVisible(session)) ChargingService.chargingPageActivated(session);
+        else OneShotPreDrawListener.add(panelView, () -> ChargingService.chargingPageActivated(session));
         Log.i(TAG, "Rear task visible session=" + animationSession + " task=" + getTaskId());
     }
     private boolean ensureRearDisplay() {
         if (rearDisplay() != null && rearDisplay().getDisplayId() == 1) return true;
-        if (contentInitialized) {
-            waterView.setActive(false);
-            findViewById(R.id.charging_container).setVisibility(View.INVISIBLE);
-        }
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(false);
+        if (contentInitialized) hideContent(true);
         finish(); return false;
     }
-    private void park() {
-        if (!contentInitialized || isFinishing() || isDestroyed()) return;
+    private void hideContent(boolean releaseWindow) {
         chargingPageStarted = false;
         waterView.setActive(false);
         handler.removeCallbacks(sampleBattery);
-        findViewById(R.id.charging_container).setVisibility(View.INVISIBLE);
+        container.setVisibility(View.INVISIBLE);
+        container.setAlpha(1f);
+        boolean interruptedExit = transition.exiting();
+        transition.cancel();
+        if (interruptedExit) ChargingService.exitFinished();
+        if (!releaseWindow) return;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(false);
+    }
+    private void park() {
+        if (RearAlignmentSession.active() || !contentInitialized || isFinishing() || isDestroyed()) return;
+        hideContent(true);
         moveTaskToBack(true);
         Log.i(TAG, "Rear task parked=" + getTaskId());
     }
-    @Override protected void onPause() { super.onPause(); ChargingService.chargingPagePaused(animationSession); }
+    @Override protected void onPause() {
+        if (editor != null) editor.stopInteraction();
+        super.onPause();
+        ChargingService.chargingPagePaused(animationSession);
+    }
     @Override protected void onStop() {
         activityStarted = false;
-        chargingPageStarted = false;
-        if (waterView != null) waterView.setActive(false);
+        removeEditor();
+        // Preserve the lock-screen flags during an ordinary task interruption.
+        if (contentInitialized) hideContent(!ChargingService.shouldDisplayCharging());
         handler.removeCallbacks(activate);
-        handler.removeCallbacks(sampleBattery);
         super.onStop(); ChargingService.chargingPagePaused(animationSession);
     }
-    @Override public void onBackPressed() { ChargingService.dismissChargingPage(animationSession); park(); }
+    @Override public void onBackPressed() { handleRearBack(); }
+
+    private void handleRearBack() {
+        if (RearAlignmentSession.active()) {
+            if (editor != null) editor.stopInteraction();
+            return;
+        }
+        if (exiting()) return;
+        ChargingService.dismissChargingPage(animationSession);
+        if (!exiting() && chargingPageStarted) park();
+    }
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if (contentInitialized && ensureRearDisplay()) {
-            View container = findViewById(R.id.charging_container);
             applySafeArea(panelView, container.getWidth(), container.getHeight());
         }
     }
     @Override protected void onDestroy() {
+        if (removeBackCallback != null) removeBackCallback.run();
+        removeEditor();
+        if (transition != null) transition.cancel();
         handler.removeCallbacksAndMessages(null);
         if (receiverRegistered) unregisterReceiver(finishReceiver);
         if (panelPreferences != null) panelPreferences.unregisterOnSharedPreferenceChangeListener(panelSettingsListener);
@@ -206,7 +436,7 @@ public class RearScreenChargingActivity extends Activity {
         Map<String, Object> settings = RearChargeSettings.fromStored(panelPreferences.getAll());
         Map<String, Object> profile = RearChargeSettings.profile(settings);
         int background = Color.parseColor((String) profile.get("background"));
-        findViewById(R.id.charging_container).setBackgroundColor(background);
+        transition.setBackground(background);
         panelView.setProfile(profile);
         waterView.setEffect(Boolean.TRUE.equals(settings.get(RearChargeSettings.WATER_LEVEL_ENABLED)), background,
                 (String) settings.get(RearChargeSettings.WATER_LEVEL_COLOR));

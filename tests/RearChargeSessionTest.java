@@ -67,6 +67,40 @@ public final class RearChargeSessionTest {
         check(session.snapshot(184000).etaMs == -1, "level rollback resets progress");
         session.start(300000);
         check(session.snapshot(300000).etaMs == -1, "replug clears the fallback as well as the system ETA");
+        zeroPowerSamples();
+        etaUsesCompletedIntervals();
         System.out.println("PASS: " + assertions + " charging session assertions");
+    }
+
+    private static void zeroPowerSamples() {
+        RearChargeSession session = new RearChargeSession();
+        session.start(0);
+        session.add(0, 20, 50, 35, 5, 4, 2);
+        session.add(1000, 0, 50, 35, 0, 4, 2);
+        session.add(2000, 20, 50, 35, 5, 4, 2);
+        check(Math.abs(session.snapshot(2000).displayWatts(3) - 13.3333333333) < 0.001,
+                "a real zero watt sample belongs in the charging average");
+        session.add(3000, 0, 50, 35, 0, 4, 2);
+        check(session.snapshot(3000).displayWatts(5) == 10,
+                "a latest zero watt sample does not discard the charging window");
+        session.add(4000, 0, 50, 35, 0, 4, 3);
+        check(session.snapshot(4000).displayWatts(5) == 0,
+                "zero power from a discharge sample starts a new averaging window");
+    }
+
+    private static void etaUsesCompletedIntervals() {
+        RearChargeSession session = new RearChargeSession();
+        session.start(0);
+        for (long t = 0; t <= 119000; t += 1000) {
+            session.add(t, 20, 50 + (int) (t / 30000), 35, 5, 4, 2);
+        }
+        check(session.snapshot(119000).etaMs == 1410000,
+                "the unfinished percent interval does not inflate the trend ETA");
+        session.start(0);
+        for (long t = 0; t <= 61000; t += 1000) {
+            session.add(t, 20, 50 + (int) Math.min(t / 1000, 3), 35, 5, 4, 2);
+        }
+        check(session.snapshot(61000).etaMs == -1,
+                "waiting after a rapid battery-level correction does not make the correction a charging trend");
     }
 }

@@ -4,6 +4,9 @@
 -keep class android.content.pm.** { *; }
 
 # AIDL
+-keep class com.tgwgroup.rearcharge.bridge.** { *; }
+# LSPosed reads the entry class by name from META-INF/xposed/java_init.list.
+-keep class com.tgwgroup.rearcharge.lsp.** { *; }
 -keep class com.tgwgroup.MiRearScreenSwitcher.ITaskService { *; }
 -keep class com.tgwgroup.MiRearScreenSwitcher.ITaskService$Stub { *; }
 -keep class com.tgwgroup.MiRearScreenSwitcher.ITaskService$Stub$Proxy { *; }

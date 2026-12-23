@@ -8,8 +8,9 @@ void drawChargeCameraRingsPreview(
   Canvas canvas,
   Size size,
   Map<String, Object> settings, {
-  required bool temperatureAlert,
-  required double multiplier,
+  required int level,
+  required double temperature,
+  required double watts,
 }) {
   final geometry = switch (settings['cameraRingGeometry']) {
     {
@@ -93,15 +94,34 @@ void drawChargeCameraRingsPreview(
   const temperatureStart = math.pi / 2 + slotGap;
   const powerEnd = math.pi / 2 - slotGap;
 
-  canvas.drawCircle(upperCenter, geometry.upperLensRadius * scale, lens);
-  canvas.drawCircle(lowerCenter, geometry.lowerLensRadius * scale, lens);
+  // The physical lenses stay still while the user moves the ring outlines.
+  final (upperLens, lowerLens) = switch (settings['cameraRingGeometry']) {
+    {
+      'upperLensX': final int ux,
+      'upperLensY': final int uy,
+      'lowerLensX': final int lx,
+      'lowerLensY': final int ly,
+    } =>
+      (Offset(ux * scaleX, uy * scaleY), Offset(lx * scaleX, ly * scaleY)),
+    _ => (upperCenter, lowerCenter),
+  };
+  canvas.drawCircle(upperLens, geometry.upperLensRadius * scale, lens);
+  canvas.drawCircle(lowerLens, geometry.lowerLensRadius * scale, lens);
   canvas.drawOval(upperRing, stroke..color = const Color(0x3A8290A8));
+  // The low-battery sample shows the selected endpoint without tinting it.
+  final battery = level < 50
+      ? shade('cameraRingBatteryLow')
+      : Color.lerp(
+          shade('cameraRingBatteryMid'),
+          shade('cameraRingBatteryFull'),
+          (level - 50) / 50,
+        )!;
   canvas.drawArc(
     upperRing,
     -math.pi / 2,
-    math.pi,
+    2 * math.pi * level / 100,
     false,
-    stroke..color = shade('cameraRingBatteryMid'),
+    stroke..color = battery,
   );
 
   final cool = shade('cameraRingTempCool');
@@ -110,7 +130,6 @@ void drawChargeCameraRingsPreview(
   const warningPoint = 45.0;
   const coolPoint = warningPoint - 10;
   const warmPoint = warningPoint - 3;
-  final temperature = temperatureAlert ? 46.2 : 37.0;
   final heat = temperature <= warmPoint
       ? Color.lerp(
           cool,
@@ -141,8 +160,7 @@ void drawChargeCameraRingsPreview(
   );
 
   final power = shade('cameraRingPower');
-  final factor = multiplier.isFinite && multiplier > 0 ? multiplier : 1.0;
-  final sweep = slotSweep * (31.3 * factor / 100).clamp(0.0, 1.0);
+  final sweep = slotSweep * (watts / 100).clamp(0.0, 1.0);
   canvas.drawArc(
     lowerRing,
     powerEnd - slotSweep,

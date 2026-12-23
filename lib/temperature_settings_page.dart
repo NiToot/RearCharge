@@ -75,6 +75,7 @@ class _TemperatureSettingsPageState extends State<TemperatureSettingsPage>
       ..clearSnackBars()
       ..showSnackBar(SnackBar(content: Text(value)));
   }
+
   Future<void> _action(String method) async {
     setState(() => _busy = true);
     try {
@@ -90,13 +91,19 @@ class _TemperatureSettingsPageState extends State<TemperatureSettingsPage>
           _message(tr('温度提醒设置已保存', 'Temperature settings saved', '溫度提醒設定已儲存'));
         }
       } else if (method == 'testTemperatureNotification') {
-        await _channel.invokeMethod<void>('requestNotificationPermission');
-        final ok = await _channel
-            .invokeMethod<bool>(method)
-            .timeout(const Duration(seconds: 4));
+        final allowed = await _channel.invokeMethod<bool>(
+          'requestNotificationPermission',
+        );
+        if (!mounted) return;
+        final ok =
+            allowed == true &&
+            await _channel
+                    .invokeMethod<bool>(method)
+                    .timeout(const Duration(seconds: 4)) ==
+                true;
         if (mounted) {
           _message(
-            ok == true
+            ok
                 ? tr(
                     '已发送测试通知；声音与振动由系统通知设置决定',
                     'Test sent. Sound and vibration follow system settings.',

@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Log;
 import androidx.annotation.RequiresApi;
@@ -87,7 +88,11 @@ final class SupportCodeSaver {
         new Thread(() -> {
             try {
                 if (destination != null) {
-                    copyAsset(app, asset, destination);
+                    SupportCodeWrite.run(() -> copyAsset(app, asset, destination), () -> {
+                        if (!DocumentsContract.deleteDocument(app.getContentResolver(), destination)) {
+                            throw new IOException("The incomplete document could not be removed");
+                        }
+                    });
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     saveToGallery(app, asset, filename);
                 } else {
@@ -116,18 +121,14 @@ final class SupportCodeSaver {
         Uri collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
         Uri destination = resolver.insert(collection, pending);
         if (destination == null) throw new IOException("The gallery could not create the image");
-        try {
+        SupportCodeWrite.run(() -> {
             copyAsset(context, asset, destination);
             ContentValues published = new ContentValues();
             published.put(MediaStore.Images.Media.IS_PENDING, 0);
             if (resolver.update(destination, published, null, null) != 1) {
                 throw new IOException("The saved image could not be published");
             }
-        } catch (IOException | RuntimeException error) {
-            try { resolver.delete(destination, null, null); }
-            catch (RuntimeException cleanup) { error.addSuppressed(cleanup); }
-            throw error;
-        }
+        }, () -> resolver.delete(destination, null, null));
     }
 
     private static void copyAsset(Context context, String asset, Uri destination) throws IOException {

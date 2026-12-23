@@ -13,7 +13,7 @@ void main() {
     messenger.setMockMethodCallHandler(channel, (call) async {
       switch (call.method) {
         case 'getChargingControls':
-          return {'enabled': true, 'alwaysOn': true};
+          return {'enabled': true, 'alwaysOn': true, 'versionName': '1.3.8'};
         case 'getBatteryDashboard':
           return {'watts': 45.6, 'level': 52, 'state': 'charging'};
         case 'saveSupportCode':
@@ -34,7 +34,7 @@ void main() {
     await tester.tap(find.byTooltip('关于'));
     await tester.pumpAndSettle();
     expect(find.byType(AboutDialog), findsOneWidget);
-    expect(find.text('1.3.7'), findsOneWidget);
+    expect(find.text('1.3.8'), findsOneWidget);
     final entry = find.byKey(const ValueKey('open-rear-support'));
     expect(entry, findsOneWidget);
     await tester.tap(entry);

@@ -37,6 +37,7 @@
     <string name="panel_inline_elapsed">Time:</string>
     <string name="panel_inline_eta">System ETA:</string>
     <string name="rear_charge_app_name">Rear Charge</string>
+    <string name="rear_module_description">RearCharge rear display controller. Enable only for Xiaomi SubScreen Center, reboot, then select LSPosed in RearCharge.</string>
     <string name="charge_power_label">Battery power</string>
     <string name="charge_level_label">Battery</string>
     <string name="charge_temperature_label">Temperature</string>

@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PointF;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -26,6 +27,19 @@ public final class RearChargePanelView extends View {
     private RearChargeChart.Frame chartFrame = chart.update(null, 1);
     private int ink;
     private float textScale;
+    private static final float STATUS_X = 29, STATUS_Y = 32;
+
+    private float panelScale() {
+        return Math.min(getWidth() / 600f, getHeight() / 500f);
+    }
+
+    /** Same origin, safe margins and translation as the real charging indicator. */
+    boolean statusPosition(PointF point) {
+        float scale = panelScale();
+        point.set(getX() + (getWidth() - scale * 600) / 2 + scale * STATUS_X,
+                getY() + (getHeight() - scale * 500) / 2 + scale * STATUS_Y);
+        return on("showStatus") || ChargingService.temperatureAlertActive();
+    }
 
     public RearChargePanelView(Context context, AttributeSet attributes) {
         super(context, attributes);
@@ -126,7 +140,7 @@ public final class RearChargePanelView extends View {
         if (getWidth() <= 0 || getHeight() <= 0) return;
         ink = ColorUtils.calculateLuminance(color("background")) > .18 ? Color.rgb(25, 26, 33) : Color.rgb(248, 248, 242);
         textScale = value("textSize").equals("large") ? 1.15f : value("textSize").equals("small") ? .85f : 1f;
-        float scale = Math.min(getWidth() / 600f, getHeight() / 500f);
+        float scale = panelScale();
         canvas.save();
         canvas.translate((getWidth() - scale * 600) / 2, (getHeight() - scale * 500) / 2);
         canvas.scale(scale, scale);
@@ -137,7 +151,7 @@ public final class RearChargePanelView extends View {
             String state = data == null ? "unknown" : data.state;
             int statusColor = hot ? warning : color("levelColor");
             paint.setStyle(Paint.Style.FILL); paint.setColor(statusColor);
-            canvas.drawCircle(29, 32, 5, paint);
+            canvas.drawCircle(STATUS_X, STATUS_Y, 5, paint);
             text(canvas, hot ? getResources().getString(R.string.panel_temperature_alert) : label("panel_state_" + state),
                     44, 12, 390, 40, 24, hot ? warning : ink, false, false);
         }

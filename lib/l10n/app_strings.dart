@@ -1,9 +1,11 @@
 import 'charge_layout_strings.dart';
+import 'rear_control_strings.dart';
 
 class AppStrings {
   static const Map<String, Map<String, String>> _localizedValues = {
     'en': {
       ...ChargeLayoutStrings.en,
+      ...RearControlStrings.en,
       'app_name': 'Rear Charge',
       'upstream_notice':
           'Based on MiRearScreenSwitcher (MRSS) V3.3.2 by AntiOblivionis and contributors. This independent fork adds a customizable charging page.\nhttps://github.com/AntiOblivionis/MiRearScreenSwitcher',
@@ -154,6 +156,7 @@ class AppStrings {
     },
     'zh_CN': {
       ...ChargeLayoutStrings.zhCN,
+      ...RearControlStrings.zhCN,
       'app_name': '背屏充电',
       'upstream_notice':
           '基于 AntiOblivionis 及贡献者开发的 MiRearScreenSwitcher（MRSS）V3.3.2 修改，增加可自定义的充电页。本应用是独立衍生版本。\nhttps://github.com/AntiOblivionis/MiRearScreenSwitcher',
@@ -299,6 +302,7 @@ class AppStrings {
     },
     'zh_TW': {
       ...ChargeLayoutStrings.zhTW,
+      ...RearControlStrings.zhTW,
       'app_name': '背屏充電',
       'upstream_notice':
           '基於 AntiOblivionis 及貢獻者開發的 MiRearScreenSwitcher（MRSS）V3.3.2 修改，增加可自訂的充電頁。本應用是獨立衍生版本。\nhttps://github.com/AntiOblivionis/MiRearScreenSwitcher',

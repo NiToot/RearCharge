@@ -145,5 +145,7 @@ interface ITaskService {
     boolean launchRearActivity(String component, in Bundle extras) = 28;
     boolean setRearScreenWakeLock(IBinder owner, boolean enabled) = 29;
     int getRearInteractiveState() = 30;
+    boolean isBuiltInRearDisplay() = 31;
+    android.view.WindowManager.LayoutParams newEditorPanel() = 32;
 }
 
